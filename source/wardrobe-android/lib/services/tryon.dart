@@ -9,7 +9,8 @@ import 'settings.dart';
 /// 阿里云百炼「千问-图像编辑」（qwen-image-3.0 / qwen-image-3.0-pro）同步接口。
 ///
 /// 历史：原 aitryon / aitryon-plus（AI 试衣）已被阿里下架（2026-11），改为多模态图像编辑模型。
-/// 价格：qwen-image-3.0 输入 0.02 元/张、输出 0.18 元/张（标准版一次约 0.2 元）；qwen-image-3.0-pro 更贵。
+/// 价格：输入 0.02 元/张；标准版 qwen-image-3.0 输出 0.18 元/张（2K 档）；
+/// 高清版 qwen-image-3.0-pro 输出 1K 档 0.25 元/张、2K 档 0.5 元/张。
 /// 必须用华北 2（北京）地域的 API Key。
 ///
 /// 流程：本地图片直接转 Base64（data:{mime};base64,...）→ POST 同步接口 → 从
@@ -24,6 +25,27 @@ class TryOn {
   };
 
   static const _negativePrompt = '改变人脸，改变发型，改变姿势，改变背景，多余的手指，畸形，模糊，低质量';
+
+  /// 固定输出尺寸（2:3 竖图）：标准版 1664*2496（约 415 万像素，2K 档）；
+  /// 高清版 1024*1536（约 157 万像素，1K 档，≤225 万像素）。
+  static String sizeFor(String model) => model == 'qwen-image-3.0-pro' ? '1024*1536' : '1664*2496';
+
+  /// 组装请求体；测试可直接断言其中的 parameters.size。
+  static String buildRequestBody({required String model, required List<Map<String, String>> content}) => jsonEncode({
+        'model': model,
+        'input': {
+          'messages': [
+            {'role': 'user', 'content': content},
+          ],
+        },
+        'parameters': {
+          'n': 1,
+          'watermark': false,
+          'prompt_extend': false,
+          'negative_prompt': _negativePrompt,
+          'size': sizeFor(model),
+        },
+      });
 
   /// 按有几件衣服拼编辑指令。图1 固定是本人；上衣（连衣裙放上衣位）为图2；有下装则顺延。
   static String prompt({required bool hasTop, required bool hasBottom}) {
@@ -80,15 +102,7 @@ class TryOn {
       if (bottom != null) {'image': await _dataUri(bottom)},
       {'text': prompt(hasTop: top != null, hasBottom: bottom != null)},
     ];
-    final body = jsonEncode({
-      'model': m,
-      'input': {
-        'messages': [
-          {'role': 'user', 'content': content},
-        ],
-      },
-      'parameters': {'n': 1, 'watermark': false, 'prompt_extend': false, 'negative_prompt': _negativePrompt},
-    });
+    final body = buildRequestBody(model: m, content: content);
     onStep?.call(m == 'qwen-image-3.0-pro' ? '生成中（约 1 分钟）' : '生成中（约 30 秒）');
 
     http.Response r;

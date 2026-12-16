@@ -4,7 +4,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 class Settings {
   Settings._();
   static late SharedPreferences p;
-  static Future<void> init() async => p = await SharedPreferences.getInstance();
+  static bool isReady = false;
+  static Future<void> init() async {
+    p = await SharedPreferences.getInstance();
+    isReady = true;
+  }
+  static Future<void> reload() => p.reload();
 
   // 个性化
   static bool get showClothesName => p.getBool('show_clothes_name') ?? false;
@@ -79,6 +84,34 @@ class Settings {
   /// 上次自动备份失败原因（空串表示无）
   static String get autoBackupError => p.getString('auto_backup_error') ?? '';
   static set autoBackupError(String v) => p.setString('auto_backup_error', v);
+  /// 用户选择的备份文件夹（SAF tree uri，空串表示未选择，仍用系统文档目录）
+  static String get backupFolderUri => p.getString('backup_folder_uri') ?? '';
+  static set backupFolderUri(String v) => p.setString('backup_folder_uri', v);
+
+  // 数据版本号与后台备份状态
+  /// 持久数据版本号：任何写操作（db.bump / 删除图片 / 导入备份）后 +1
+  static int get dataVersion => p.getInt('data_version') ?? 0;
+  static set dataVersion(int v) => p.setInt('data_version', v);
+  /// 上次成功自动备份时的数据版本号
+  static int get autoBackupVersion => p.getInt('auto_backup_version') ?? 0;
+  static set autoBackupVersion(int v) => p.setInt('auto_backup_version', v);
+  /// 后台备份任务是否正在运行
+  static bool get autoBackupRunning => p.getBool('auto_backup_running') ?? false;
+  static set autoBackupRunning(bool v) => p.setBool('auto_backup_running', v);
+  /// 后台备份任务开始时间（毫秒）
+  static int get autoBackupRunningSince => p.getInt('auto_backup_running_since') ?? 0;
+  static set autoBackupRunningSince(int v) => p.setInt('auto_backup_running_since', v);
+  /// 后台备份任务结束时间（毫秒）
+  static int get autoBackupLastFinish => p.getInt('auto_backup_last_finish') ?? 0;
+  static set autoBackupLastFinish(int v) => p.setInt('auto_backup_last_finish', v);
+  /// 后台备份任务上次结果：ok / skipped / error
+  static String get autoBackupLastResult => p.getString('auto_backup_last_result') ?? '';
+  static set autoBackupLastResult(String v) => p.setString('auto_backup_last_result', v);
+  /// 手动导出的备份包本地路径与生成时间（毫秒）
+  static String get manualExportPath => p.getString('manual_export_path') ?? '';
+  static set manualExportPath(String v) => p.setString('manual_export_path', v);
+  static int get manualExportAt => p.getInt('manual_export_at') ?? 0;
+  static set manualExportAt(int v) => p.setInt('manual_export_at', v);
 
   // 首页
   static String get recordedToday => p.getString('recorded_today') ?? '';

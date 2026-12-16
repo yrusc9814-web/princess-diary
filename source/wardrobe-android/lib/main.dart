@@ -22,7 +22,7 @@ Future<void> main() async {
   await AppDb.I.open();
   // 自动备份：注册每日 03:00 的周期任务，并按需补跑一次（失败不影响启动，不阻塞首屏）
   unawaited(AutoBackupService.syncSchedule().catchError((Object e) => debugPrint('schedule auto backup failed: $e')));
-  unawaited(AutoBackupService.maybeRunOnLaunch());
+  unawaited(AutoBackupService.enqueueOnLaunch());
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(statusBarColor: Colors.transparent, statusBarIconBrightness: Brightness.dark, systemNavigationBarColor: Colors.white, systemNavigationBarIconBrightness: Brightness.dark));
   runApp(const WardrobeApp());
 }
@@ -193,13 +193,17 @@ class Shell extends StatefulWidget {
 }
 
 class _ShellState extends State<Shell> {
+  final Set<int> _visited = {0};
+  static const _pages = [HomePage(), WardrobePage(), OutfitsPage(), CalendarPage(), MinePage()];
+
   @override
   void initState() {
     super.initState();
+    _visited.add(Shell.tab.value);
     Shell.tab.addListener(_on);
   }
 
-  void _on() => setState(() {});
+  void _on() => setState(() => _visited.add(Shell.tab.value));
 
   @override
   void dispose() {
@@ -211,7 +215,10 @@ class _ShellState extends State<Shell> {
   Widget build(BuildContext context) {
     final idx = Shell.tab.value;
     return Scaffold(
-      body: IndexedStack(index: idx, children: const [HomePage(), WardrobePage(), OutfitsPage(), CalendarPage(), MinePage()]),
+      body: IndexedStack(
+        index: idx,
+        children: [for (var i = 0; i < _pages.length; i++) _visited.contains(i) ? _pages[i] : const SizedBox.shrink()],
+      ),
       extendBody: false,
       bottomNavigationBar: Container(
         decoration: const BoxDecoration(

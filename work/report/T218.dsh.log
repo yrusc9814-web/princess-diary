@@ -1,0 +1,393 @@
+=== [aicat] waiting lock Wed Dec  9 14:23:57 UTC 2026 ===
+=== [aicat] got lock Wed Dec  9 14:23:57 UTC 2026 ===
+=== [aicat] try1 Wed Dec  9 14:23:57 UTC 2026 ===
+(node:18153) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+dsh: PI_AI_ERROR: aicat API error (404): {"message":"Model \"deepseek-v4.1-flash\" is not supported by any configured account in this group","type":"model_not_found"}
+exit=1
+=== [aicat] try2 Wed Dec  9 14:28:30 UTC 2026 ===
+(node:18209) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+dsh: PI_AI_ERROR: aicat API error (404): {"message":"Model \"deepseek-v4.1-flash\" is not supported by any configured account in this group","type":"model_not_found"}
+exit=1
+=== [aicat] try3 Wed Dec  9 14:30:12 UTC 2026 ===
+(node:18259) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+dsh: PI_AI_ERROR: aicat API error (404): {"message":"Model \"deepseek-v4.1-flash\" is not supported by any configured account in this group","type":"model_not_found"}
+exit=1
+=== [aicat] try4 Wed Dec  9 14:31:54 UTC 2026 ===
+(node:18316) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+dsh: PI_AI_ERROR: aicat API error (404): {"message":"Model \"deepseek-v4.1-flash\" is not supported by any configured account in this group","type":"model_not_found"}
+exit=1
+=== [aicat] try5 Wed Dec  9 14:33:37 UTC 2026 ===
+(node:18367) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+dsh: PI_AI_ERROR: aicat API error (404): {"message":"Model \"deepseek-v4.1-flash\" is not supported by any configured account in this group","type":"model_not_found"}
+exit=1
+=== [aicat] try6 Wed Dec  9 14:35:19 UTC 2026 ===
+(node:18419) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+dsh: PI_AI_ERROR: aicat API error (404): {"message":"Model \"deepseek-v4.1-flash\" is not supported by any configured account in this group","type":"model_not_found"}
+exit=1
+=== [aicat] waiting lock Wed Dec  9 14:38:32 UTC 2026 ===
+=== [aicat] got lock Wed Dec  9 14:38:32 UTC 2026 ===
+=== [aicat] try1 Wed Dec  9 14:38:32 UTC 2026 ===
+(node:19599) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+dsh: SERVER: aicat API error (503): {"message":"Service temporarily unavailable","type":"api_error"}
+exit=1
+=== [yyds] waiting lock Wed Dec  9 14:40:17 UTC 2026 ===
+=== [yyds] got lock Wed Dec  9 14:40:17 UTC 2026 ===
+=== [yyds] try1 Wed Dec  9 14:40:17 UTC 2026 ===
+(node:21417) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+我先读取任务文件。
+exit=124
+=== [yyds] waiting lock Wed Dec  9 14:59:48 UTC 2026 ===
+=== [yyds] got lock Wed Dec  9 14:59:48 UTC 2026 ===
+=== [yyds] try1 Wed Dec  9 14:59:48 UTC 2026 ===
+(node:22798) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+dsh: reasoning:
+Let me look at the source structure and prior reports (T217 report may be relevant).
+
+dsh: reasoning:
+Let me read T217 summary and the key code: main.dart, backup service, db, home page.
+
+dsh: reasoning:
+Key observations so far:
+- main() awaits Settings.init(), ImageStore.init(), AppDb.I.open() before runApp. These could hang.
+- IndexedStack with 5 pages all built at once — HomePage, WardrobePage, OutfitsPage, CalendarPage, MinePage all initState at startup → all DB queries at once. That's significant: IndexedStack builds all children immediately.
+- auto_backup maybeRunOnLaunch is unawaited but could still compete on main isolate (zip packing is likely synchronous-ish in isolate).
+
+Let me read auto_backup.dart, db.dart, settings.dart, images.dart, home_page.dart.
+
+dsh: reasoning:
+Now, key: main() awaits Settings.init(), ImageStore.init(), AppDb.I.open() — sqlite open. Then unawaited auto backup.
+
+Potential hang: `AppDb.I.open()` — if no timeout, and another connection holds a lock... sqflite open with a lock from WorkManager background isolate? WorkManager runs in separate process? No — WorkManager in Flutter runs in the same app process (background isolate), unless it's a separate process. Workmanager on Android executes in the same process usually. But if the background isolate opened the DB and is inside a long transaction (exportTables loops queries — each query autocommit, not transaction), locks would be momentary.
+
+But more important: sqflite single connection per... Actually sqflite in background isolate opens its own connection to the same file. SQLite locking with WAL not enabled — default journal mode delete. A long write transaction would block. exportTables only reads. But the zip writes... Hmm.
+
+Also — critical: `AppDb.I` is a static singleton in the main isolate. `open()` is called in both isolates; the `late Database db` is per-isolate so fine.
+
+Wait — the important issue: main isolate `open()` uses openDatabase without onConfigure/WAL, and the WorkManager background task also calls initBackground → open(). On Android, two connections to the same SQLite DB with journal_mode=DELETE: a reader blocks writers, writers block readers. If background is in a big import transaction... auto backup only reads.
+
+Let me check settings.dart and images.dart, home_page.dart, backup.dart (zip, archive 3.6.1 sync compression on main isolate).
+
+dsh: reasoning:
+Important: Settings getters use `p.getBool` etc. — p is `late SharedPreferences`. If Settings.init() failed or not completed (e.g., in a widget build before init), it throws LateInitializationError. But main awaits it.
+
+Critical issue: `_HomePageState.seed = Settings.recommendSeed;` field initializer — runs when HomePage constructed in IndexedStack. Fine after init.
+
+But if Settings.init() throws (e.g., in background isolate? no), main() would never runApp → white/black screen, not "卡在首页". Actually if main throws before runApp, you get a plain blank screen, not the home page. The user says stuck on home page (界面完全不动). Hmm, "卡在首页，界面完全不动" — could mean the home page renders but no response at all → main thread blocked. That points to something blocking the UI thread after first frame, or a very long synchronous operation.
+
+Candidate: zip packing. Let me look at backup.dart — does Backup.writeArchive use archive package with sync compression on main isolate? And auto_run uses `unawaited(Future(() async {...}))` — that runs on the main isolate! `Future(() => ...)` schedules a microtask/event on the current isolate — the main/UI isolate. So the entire auto backup (exportTables queries, listing image dir, sha256 fingerprint, zip compression of images + JSON) runs on the UI isolate. Compression of a large zip in Dart's archive package is synchronous CPU work inside a single event-loop turn → blocks UI thread entirely. That's the ANR cause: home page painted, then zip compression blocks the UI thread for tens of seconds → system ANR → tap causes "闪退".
+
+This explains intermittency: only when >24h since last check, only when data changed (fingerprint differs), and size-dependent. And re-install doesn't help because lastCheck resets to 0 in SharedPreferences (uninstall clears... hmm, re-installing clears prefs so lastCheck = 0 → always补跑 → always stuck; "覆盖重装也卡" fits perfectly!). And "过一阵退出再开又正常了" — because after a successful (or failed-but-lastCheck-updated?) run... Actually on failure, lastCheck not updated → retried each launch → always stuck. But after zip succeeded once, hash saved, next launch skipped → normal. Hmm but if it blocks the UI, does it finish? It would finish eventually (the compression completes), then UI resumes; the tap-induced crash because ANR.
+
+Wait, it says on failure store.lastCheck isn't updated, so it retries every launch → "连试几次都卡" fits. Then "过一阵退出再开又正常了": if the app is killed mid-backup before completing, lastCheck stays 0 → still stuck next time. But when eventually the compression finishes (maybe the app wasn't killed), hash saved, and thereafter skipped → normal. Also the periodic WorkManager may run it in background isolate overnight → then lastCheck updated → next launch normal. That explains "过一阵又好".
+
+Let me check backup.dart to confirm sync compression and image bundling.
+
+Also check images.dart (ImageStore.init) and whether it does heavy work, plus other pages' initState (wardrobe page loads all clothes and thumbs). And check whether there is an isolate usage.
+
+Let me read backup.dart and images.dart quickly.
+
+dsh: reasoning:
+Confirmed: `ZipFileEncoder().addFile(...)` is synchronous CPU-bound deflate compression on the calling isolate — which here is the UI isolate (auto_backup.maybeRunOnLaunch uses `Future(() async ...)` on the main isolate). Encoder writes to file, but compression in archive 3.x ZipFileEncoder is synchronous (no isolate). Also `enc.addFile` reads the file bytes and compresses synchronously.
+
+Note: archive 3.6.1's ZipFileEncoder.addFile opens FileOutputStream and deflates synchronously inside `_addFile`. Yes, CPU-heavy.
+
+Also `ArchiveFile` deflate in Dart is pure-Dart `Deflate` — slow, single-threaded. For a wardrobe app with hundreds of photos (each 1-3MB), zipping can take minutes and blocks the UI thread entirely. That's a perfect ANR.
+
+Now let me check images.dart ImageStore.init and how home/wardrobe load images (thumbnails), plus check pubspec for archive version and any compute/isolate usage.
+
+dsh: reasoning:
+Confirmed: the app uses `compute` elsewhere for heavy work, but the backup zip compression uses ZipFileEncoder directly (sync compress) on the UI isolate. Also `exportTables` loops tables sequentially (fine) and `_listImageDir` stats each file (I/O, async, fine but many awaits).
+
+Also note in backup.dart writeArchive: `enc.addFile(json, 'data.json')` then for each image file `enc.addFile` — synchronous deflate. Also note ZipFileEncoder in archive 3.6.1: `addFile` opens an output stream and may keep the archive open; fine.
+
+Additionally: `jsonEncode(tables)` of ALL data (clothes, calendar, etc.) is synchronous too but smaller.
+
+Now, is the fingerprint comparing against store.hash — if data unchanged, skip. So a stuck launch only happens when data changed since last successful backup (>24h). That's the "偶发".
+
+But wait — there's a stronger candidate to consider: the possibility of DB lock. AutoBackup.run calls AppDb.I.exportTables() on main isolate, while a WorkManager background task might be running AutoBackup().run() in a background isolate at the same time — both call open() on the same DB file. Two connections, no WAL → "database is locked". In sqflite, a blocked query waits up to the lock timeout (default 5s? sqflite uses SQLite busy timeout ~ 5s?) Actually sqflite Android sets `busy_timeout` to 0? Let me think: sqflite's Android implementation opens the DB with `setBusyTimeout`? In sqflite, `openDatabase` has a `readOnly` param; the SQLiteDatabase open helper sets busy timeout to 5 seconds (SQLiteOpenHelper default). So lock contention resolves in 5s or throws SQLiteException "database is locked".
+
+But the auto backup only reads — a read doesn't hold a long lock. However exportTables does many separate queries; that's fine.
+
+Another more important thing: `AppDb.I.open()` in main() has no error handling and no timeout. If the DB file is corrupted/locked, `getDatabasesPath()`... Could hang? Unlikely to hang indefinitely.
+
+Now the "点一下就闪退" is classic ANR. The trigger of ANR = main thread blocked ≥5s (input dispatch timeout). Zip compression of images (many MB) with pure-Dart deflate = seconds to minutes. Matches perfectly.
+
+Also: `maybeRunOnLaunch` is called BEFORE runApp (line 25), but it just schedules an unawaited Future — but note the sequence: the Future's body starts executing immediately when the event loop gets control — which is after main returns/awaits. Actually `Future(() async {...})` schedules a Timer.run event; the first `await AutoBackup().run()` then hits `_readTables` etc. Since these are real awaits on plugin channels, the UI can paint first... but then compression blocks. So home page renders (matches "卡在首页" - it displays), then freezes.
+
+Also the WorkManager background task: it's `WorkmanagerController.execute()` — in the same app process, background isolate. Both isolates open the DB. Since data changes → both may zip.
+
+Another important candidate #2: `IndexedStack` builds all 5 pages at once, each with reload; WardrobePage loads all clothes + thumbs. Let me check wardrobe_page and common DataReload, plus weather service (WeatherService.load does geolocator + http on startup — a permission dialog? geolocator on Android may show permission dialog; if it hangs... but it's async).
+
+Let me check wardrobe_page.dart initState and weather.dart quickly. Also check common.dart DataReload.
+
+Time budget: I've used maybe 3-4 min. Let me do one combined grep.
+
+dsh: reasoning:
+IndexedStack builds all 5 tabs at startup — each reload hits AppDb.I.allClothes() etc. `allClothes()` calls `_wearStats()` which calls `outfits()` + queries whole calendar, then per-item mapping. That's 5 pages × repeated allClothes → each does full table scan + in-memory loops on the UI isolate. With many clothes/calendar records this is meaningful but probably not minutes.
+
+Note: `Image.asset` decoding and `AppImage`/`OutfitPreview` images: images are loaded from files, decoded on UI thread? Flutter's Image.file decoding is off-thread by default (dart:ui decodes on IO thread). OK.
+
+Also, `WeatherService.load()` — network, async, with timeout 10s; on failure falls back. Not a UI block.
+
+Let me check AppImage / OutfitPreview for eager decoding, and check T217 summary for context (what was added). Also check the android native side for the backup MethodChannel (saveBackup) — could it block? It's on main isolate await channel; native writes file. Not blocking Dart.
+
+But also worth checking: `Settings.p` late init + the background isolate. If an isolate calls Settings getters before init → LateInitializationError thrown. In the main isolate, main() awaits.
+
+Now think about "重装也卡" — after uninstall, SharedPreferences cleared → lastCheck = 0 → shouldRunOnLaunch true → runs full backup at launch. And data (images) also wiped → small data → shouldn't be slow. Hmm! After reinstall, data is empty, so zip of empty images is fast. So "重装也卡" would not be explained by zip... unless restore/import happened. Hmm, "覆盖重装" might mean install over the top (覆盖安装), keeping data. 覆盖重装 = install over existing (data preserved). That fits: data preserved → big image dir → long zip.
+
+Wait, but also: does uninstall clear prefs? Yes. So 覆盖安装 keeps prefs and data.
+
+Another candidate for "重装也卡": WorkManager persisted jobs. After reinstall, old JobScheduler jobs may still exist and fire... no.
+
+Let me now consider a second strong candidate: DB lock / single-connection mutual wait. The main isolate and the WorkManager background isolate both call AppDb.I.open() on the same file. sqflite's Android implementation: each isolate gets its own connection. Default journal mode (rollback). If the background task runs a long read... In SQLite rollback journal mode, a reader holds a SHARED lock only during a statement; between statements nothing. So DB lock is unlikely a multi-second block, unless `importTables` transaction runs. But there is a scenario: openDatabase in the main isolate while the background isolate holds an EXCLUSIVE lock → open waits with busy timeout → sqflite throws after ~5s? Actually sqlite busy timeout default in sqflite Android = 5000? Hmm. It would throw SQLiteException, which main() doesn't catch → runApp never called → blank screen, not home page.
+
+Hmm — but wait. What if open() throws in main()? Then runApp never happens → app shows... nothing? On Android, the splash screen stays (or white). The user says stuck on home page. So probably not.
+
+Third candidate: `Workmanager().initialize()` on the main isolate at startup — plugin initialization can be slow but not blocking UI.
+
+Fourth: ANR from the initial frame with 5 tabs' synchronous layout? No.
+
+Now think again about the "点一下就闪退" — classic ANR: the input event isn't processed within 5s → system shows ANR dialog; on vivo's aggressive policy, app might be killed directly ("闪退"). This strongly indicates the UI thread blocked >5s.
+
+What on the UI thread could block >5s at startup? The zip: yes definitely — deflate of maybe 200 photos (each 200KB-2MB jpg) in pure Dart = very slow, potentially minutes, and completely blocking (archive's ZipFileEncoder.addFile is fully synchronous inside async function: `await enc.addFile` — the function body is sync until File write awaits; the deflate loop is synchronous).
+
+Actually let me verify archive 3.6.1 ZipFileEncoder.addFile behavior — I know it does `_addFile` -> `file.readAsBytesSync()`? In archive_io ZipFileEncoder.addFile: 
+```dart
+void addFile(File file, [String? filename]) {
+  ...
+  final stream = InputFileStream(file.path);
+  ...addStream(stream, filename)
+}
+```
+Hmm, in 3.6.1 `addFile` is sync (void) and reads via InputFileStream. Compression type default is deflate via `Deflate` (pure Dart) — synchronous CPU on the calling isolate. Since it's `await enc.addFile(...)` — if addFile returns void, `await` on void is allowed? `await` on non-Future value just yields microtask. Anyway the whole compression runs synchronously in the main isolate.
+
+Let me quickly confirm the archive package version installed/resolved but the instruction says don't read pub-cache third-party source. Fine — I'll state it as "archive 3.6.1 的 ZipFileEncoder 同步压缩（纯 Dart deflate），在调用它的 isolate 上跑" — that's known behavior. I could verify from pubspec.lock that archive resolves to 3.6.1.
+
+Let me check pubspec.lock version and android native channel code for saveBackup (to see if it writes whole file through Dart bytes? Actually it passes path and native copies file — fine).
+
+Also I should check whether `T217` added a "maybeRunOnLaunch" and if there's any `await` on backup before runApp — no, it's unawaited.
+
+Also important: main() calls `AutoBackupService.maybeRunOnLaunch()` BEFORE runApp but not awaited; inside it does synchronous checks then `unawaited(Future(...))`. OK.
+
+Let me check pubspec.lock archive version + android MainActivity channel + whether journal mode WAL set anywhere (nope). Also check if there are two different `openDatabase` calls with singleInstance default true (per isolate).
+
+Then write the report. Time check: I should write the report soon (~8 min mark). Let me do 2 quick parallel commands then write.
+
+dsh: reasoning:
+I have enough for the primary cause. Let me quickly check the MainActivity saveBackup native implementation for a possible main-thread blocking (MediaStore copy on main thread of the *native* main thread? No, MethodChannel handler runs on the platform main/UI thread!). That's important: the native `saveBackup` copies the entire zip file inside the MethodChannel handler, which runs on the Android UI thread! That's another ANR source — a multi-hundred-MB copy on the Android main thread.
+
+Let me read MainActivity.kt lines 20-160.
+
+Also, `withStoragePermission` on Android 9- requests permission — could stall.
+
+Let me read it.
+
+dsh: reasoning:
+Confirmed second ANR source: `saveBackup` runs entirely on the Android UI (platform main) thread: `src.inputStream().copyTo(out)` copying the whole .wrdx file (could be hundreds of MB). MethodChannel handlers run on the platform main thread in FlutterActivity. That blocks the Android UI thread → frozen screen, and input ANR → 闪退 on tap. Very strong.
+
+Also `deleteBackup(name)` and MediaStore queries on the UI thread.
+
+Also for Android 9- `requestPermissions` inside channel callback — with pendingResult. If user dismisses... minor.
+
+Now also candidate 3: the main-isolate zip compression (Dart UI thread) — that's actually Flutter UI thread, same ANR. Both #1 and #2 are in the same overall flow; but they're two distinct blocking points. The UI freeze starts as soon as the zip deflate begins (pure Dart on UI thread), and continues during the native copy.
+
+Which is the biggest? The Dart zip compression is likely the longest (pure-Dart Deflate of all images... actually archive's default compression in ZipFileEncoder uses `deflate` from `package:archive` in Dart — very slow, roughly 5-20 MB/s). Hundreds of images, e.g. 500 MB → minutes.
+
+Hmm wait: also `stringCompressionLevel`? Not important.
+
+Third candidate: startup DB/data loading — 5 tabs all built by IndexedStack + allClothes+_wearStats repeated; on a large wardrobe this could be 1-3s, not enough alone but adds. Also each `reload` triggers `dataVersion` listeners → all pages reload repeatedly (reload storm). Let me check: does anything bump() during startup? deleteDict etc. no. But `AutoBackup` doesn't bump. OK.
+
+Another potential hang: `Settings.p` late; not an issue.
+
+But there's another suspicious thing for "偶发 + 一段时间后正常": `_launchedThisProcess` guard and `shouldRunOnLaunch` based on `lastCheck`. On failure path in run(), lastCheck is NOT updated when the zip write fails (line 236 returns early without touching lastCheck) → every launch retries → "连试几次都卡". After a successful backup, prev hash saved → skip. If the app is killed by ANR during the zip, no state update → next launch again stuck. But "过一阵退出再开又正常了" — because the periodic WorkManager task at 03:00 ran in the background isolate (no UI) and completed successfully, updating hash+lastCheck → later launches skip. That's a beautiful explanation! WorkManager runs in background isolate at 3am or when the app is idle → completes slowly without ANR → sets lastCheck → next launch normal.
+
+Wait — but in the background isolate, does the WorkManager task successfully zip? Yes, it does the same work with no UI to block. So it completes (takes minutes) and writes hash. That explains "过一阵又好".
+
+Also "以前也出现过同样情况" — since T217 (2.1.4) it's been happening.
+
+Another detail supporting "覆盖重装也卡": uninstall wipes prefs → lastCheck=0 → immediately triggers and data... but uninstall wipes images too. Unless 覆盖安装 (覆盖 = over). The user wrote 覆盖重装 — ambiguous. If真卸载重装, then data gone, backup fast; but also SharedPreferences cleared → the app would... hmm. If it still hangs after a true uninstall+reinstall with empty data, the zip is trivial (~1s) — so the hang would be elsewhere: e.g., WorkManager registration, or MediaStore permission dialog on Android 9? Device is vivo X300 → Android 15/16, so API≥29 path.
+
+Hmm, what else could hang on a fresh install? On a fresh install, `Settings.autoBackupEnabled` default true → `syncSchedule()` → `Workmanager().initialize()` + registerPeriodicTask. On some Chinese ROMs (vivo), WorkManager initialization can hang/block? It's async though. Also `maybeRunOnLaunch` → backup runs but data is tiny.
+
+Hmm, but there's another thing: **the periodic task might have been registered before (in the previous install) and vivo keeps the job; on the new install, the workmanager plugin's stored task state...** Too speculative.
+
+Better explanation for "重装也卡": The user's wardrobe data is stored in app-private Documents/images; uninstall removes it. But maybe they restored from a backup file via import (the import copies all images back, DB import inside a transaction on UI thread!). `Backup.import()` runs `ZipDecoder().decodeBuffer` + `extractArchiveToDisk` synchronously on UI isolate, and `AppDb.I.importTables` in a big transaction. But that's user-triggered in backup page, not startup.
+
+Actually "覆盖重装" most likely means "覆盖安装" (overwrite install) in colloquial Chinese for these users = 保留数据的重装. I'll treat it that way and mention it as evidence: data (images) preserved → zip still big.
+
+Now, also consider: does the app hang even before runApp? `AppDb.I.open()` — if the background WorkManager isolate is currently in the middle of AutoBackup (reading tables) → `openDatabase` in main isolate is quick (no lock unless exclusive). But if the background isolate crashed holding... eh.
+
+Another candidate worth reporting: **SQLite lock** between the WorkManager background isolate and the foreground, both writing Settings prefs and DB. Specifically `AppDb.I.open()` on both isolates: sqflite creates a new connection per isolate; journal_mode=delete; if background backup is running `exportTables` (long-ish read of all tables) while UI writes... Startup open() is fine. But the "database is locked" error could surface in the *backup* path (caught, error recorded) → retries. That is a secondary risk, not the primary hang.
+
+Let me now also double check whether there's any `shared_preferences` concurrency issue: the background isolate's `Settings.init()` reloads prefs from disk; setting `autoBackupLastCheck` in the background isolate may not be flushed to the foreground's cached instance → foreground never sees the update → keeps retrying? Actually SharedPreferences Android uses a shared static cache in the plugin's native side?? shared_preferences Android implementation stores in SharedPreferences file and Dart-side caches; both isolates have separate Dart caches but writes go through the same native SharedPreferences object, so writes from background are visible to native. Foreground Dart cache loaded at startup would be stale. Hmm: the foreground's `Settings.p` caches values at init. If the background isolate later writes lastCheck, the foreground's in-memory copy remains stale until restart — that's OK for next launch.
+
+But there's a subtle bug that fits "偶发": `store.lastCheck` writes via `p.setInt` are async (fire-and-forget, unawaited). Since main may be killed by ANR right after, updates may be lost. Fine.
+
+Also on a fresh install (uninstall+reinstall), does WorkManager's periodic task get recreated? existingWorkPolicy keep + previous job maybe still registered by vivo JobScheduler even after uninstall? Not plausible.
+
+Now, the "卡在首页、点一下就闪退" may also be explained by the app showing home page but the first frame's IndexedStack building 5 pages with heavy images (OutfitPreview) — but "点一下就闪退" implies input ANR.
+
+I have ~5-6 min of investigation left. Let me quickly verify: does `AppImage`/`OutfitPreview` decode big images on UI? And is there something in `mine_page`/`calendar_page` init that awaits? Not critical.
+
+One more important check: the T217 code path triggers `AutoBackup().run()` on the UI isolate — but is `Future(() async {...})` truly the UI isolate? Yes.
+
+Also, is there a `flutter build` / any `compute` for zip? No.
+
+I think I should also verify a potential deadlock: `maybeRunOnLaunch` returns a Future that itself does `unawaited(Future(...))` — fine.
+
+Another important one to mention: on the ANR, `Settings.autoBackupError` etc.
+
+Let me check one thing that could produce a **permanent** freeze regardless of backup: `Shell` uses `IndexedStack` → all 5 pages built. `CalendarPage` may load month data; `MinePage` maybe loads stats. Fine.
+
+Let me do a final quick check of `OutfitPreview`/`AppImage` for `.readAsBytes` on UI and `MemoryImage` caching, and check `recommend.dart` generate() complexity (could be heavy combinatorics if many clothes). Recommender.generate on the UI thread with big wardrobe — heatmap pairing could be O(n^2) but small.
+
+Let me check recommend.dart quickly (278 lines) — potential heavy loop at startup, but not >5s.
+
+I'll do a fast grep then write the report. Time matters — write the report now, then append.
+
+dsh: reasoning:
+Recommender bounded to 400 bases — fine.
+
+Now write the report. Primary causes:
+
+1. 自动备份的 zip 打包在 UI isolate 上同步执行（auto_backup.dart:322 `Future(...)` + backup.dart:34-54 ZipFileEncoder 同步 deflate 全部图片）。ANR.
+2. 原生 saveBackup 在 Android 主线程整文件拷贝（MainActivity.kt:119-158，`src.inputStream().copyTo(out)` 在 MethodChannel handler 里，跑在 platform main thread）。
+3. 次要：启动时 IndexedStack 一次性构建 5 个 Tab + allClothes/_wearStats 反复全表扫描；以及 WorkManager 后台 isolate 与前台同时开库、无 WAL，可能 database is locked / 等待。
+
+Plus a note on "24h 判定 + 失败不更新 lastCheck" → 每次启动都重试；成功后（含凌晨后台任务）就恢复正常 → 解释「偶发/过一阵又好/覆盖安装也卡」。
+
+Also mention: unawaited 并不能让它在别的线程跑，Dart 的 Future 依然在同一个（主）isolate 的事件循环里执行；`compute` 才是别的 isolate。这是核心误解。
+
+Also mention `Settings` writes unawaited → lastCheck 可能没落盘就被 ANR 杀掉。
+
+Fix suggestions:
+1. 把备份整体丢到 `Isolate.run`/`compute`（注意插件通道在主 isolate——实际上 sqflite/path_provider 在后台 isolate 不能用，所以要用 workmanager 那条 initBackground 的路子，或者先把 exportTables 在主 isolate 取好，把「打包 zip + 算指纹 + 写文件」这段 CPU/IO 用 Isolate.run 跑，传入 data.json 字符串和图片路径列表）。
+2. 原生 saveBackup 用线程（`Thread { ... }` 或 `Executors`）执行拷贝，再用 runOnUiThread 回 result。
+3. 指纹相同就跳过已经有（好），但建议加当天上限/失败退避（lastCheck 失败时也更新 + error 计数），避免每次启动重试。
+4. 加 WAL（onConfigure: db.execute('PRAGMA journal_mode=WAL')）降低前后台锁冲突。
+5. 首页数据加载用「先渲染骨架、分批加载」，IndexedStack 改懒加载（只在选中时构建）。
+
+adb logcat keywords: ANR in com.mywardrobe.my_wardrobe, "auto backup on launch", "database is locked", "SQLiteException", "save_failed", "Input dispatching timed out".
+
+Also give a verification: 用户可在 设置→备份 关闭「自动备份」开关试几次；若不再卡，基本确认。
+
+Let me write the file now. Must be Chinese, plain language. Then I can append more.
+
+Let me create work/report/T218-report.md.
+
+Line numbers: 
+- main.dart:24-25
+- auto_backup.dart:317-331 (maybeRunOnLaunch), 322 `Future(() async`
+- auto_backup.dart:211-263 run()
+- backup.dart:34-54 writeArchive, 38 ZipFileEncoder, 44-47 addFile loop
+- backup.dart:37 jsonEncode
+- db.dart:369-375 exportTables
+- MainActivity.kt:38-45 handler, 119-158 saveBackup, ~134 `src.inputStream().copyTo(out)`
+- main.dart:214 IndexedStack
+- home_page.dart:54-74 reload, 76-85 _recommend
+- db.dart:152-161 allClothes, 137-149 _wearStats
+- db.dart:45-55 open (no WAL)
+- auto_backup.dart:229-236 failure not updating lastCheck
+
+Let me get exact line numbers for the copyTo line.
+
+dsh: reasoning:
+Report written within time. Now, remaining time — I can do a few more checks and append. Quick checks worth doing:
+
+1. `Workmanager().initialize()` in main isolate — could it block? It's async.
+2. `shared_preferences` — the background isolate `Settings.init()` reads prefs.
+3. Check `mine_page`/`calendar_page` initState for heavy work.
+4. Check `tagger.dart` / `clip_tagger.dart` eager init.
+5. Check if there's an `assets/models` load at startup.
+
+Let me grep for anything synchronous at startup that I might have missed, e.g., `initState` with `await` chains, or `File(...).readAsBytesSync`.
+
+Also verify: is there `AppDb.I` open in background isolate preceding... yes.
+
+Let me quickly check for other sync IO in lib.
+
+dsh: reasoning:
+All 5 tabs reload at startup, each hitting allClothes etc. Let me count how many calls to allClothes happen at startup: home_page.reload → allClothes; wardrobe_page.reload → allClothes + customCats; outfits_page.reload → clothesMap (allClothes) ; calendar_page.reload → ? ; mine_page.reload → ?.
+
+Each allClothes = clothes query + _wearStats (outfits query + calendar query + per-record loop).
+
+Let me check calendar/mine reload bodies quickly, and also confirm one more time whether anything awaits a never-completing Future. E.g., `push`... no.
+
+Another potential: `DataReload._onData` → any bump() during startup triggers all 5 pages reload again. Does auto backup bump? No. Does import? no.
+
+I'll add a small addendum to the report: startup DB call amplification, with exact numbers of calls.
+
+Let me quickly count.
+
+dsh: reasoning:
+Startup DB call amplification (IndexedStack builds all 5):
+- HomePage.reload: allClothes (clothes + outfits + calendar + loop) + outfits + 2 calendarRange
+- WardrobePage: allClothes + customCats
+- OutfitsPage: outfits + clothesMap (= allClothes again) + dicts
+- CalendarPage: calendarRange + dayNotesRange + clothesMap (=allClothes) + outfits
+- MinePage: allClothes + outfits
+
+So allClothes ×5 → each does outfits() + calendar() full scan + per-record loop. Plus clothesById uses _wearStats each. So 5×(full clothes) + 6×(full outfits) + 5×(full calendar) — all serialized on the UI isolate via plugin awaits (sqflite query runs on a background thread, but the Dart-side mapping/loops run on UI isolate).
+
+Let me append an addendum with these specifics, plus a "diagnosis ordering / what to fix first" and note that T217's own test suite wouldn't catch this since tests inject MemoryAutoBackupStore.
+
+Also worth adding: `auto_backup.dart` tests use injected stores, so no test covers "打包在哪个 isolate 跑".
+
+Let me append.
+
+dsh: reasoning:
+Report is complete. Let me do a final sanity check of the report file and confirm the top claims (line numbers). Verify a couple of line numbers used:
+- auto_backup.dart:317-331 ✓ (maybeRunOnLaunch starts at 317)
+- 322 `unawaited(Future(...)` ✓
+- backup.dart:34-54 ✓
+- MainActivity.kt:119-158 saveBackup, 135-136 copyTo ✓
+- db.dart:45-55 open ✓
+- main.dart:214 IndexedStack ✓
+
+Also confirm `selection` etc. Fine.
+
+One quick verification: does report file render correctly / check head. And confirm no code was modified (git status).
+
+dsh: reasoning:
+Report written, no code changes (only the report file is new; other untracked items pre-existed).
+
+Note: source/wardrobe-android/assets/models/siglip2_vision.onnx is untracked — interesting: model file present but not tracked. Not relevant to startup (onnx loaded lazily). Actually maybe worth a one-line note: the model asset is 大 and if it were loaded at startup it'd be slow — but code shows no startup loading. Already mentioned in exclusions.
+
+I'm done within the time. Final summary to the user in Chinese, concise.
+
+已完成排查，报告写在 `work/report/T218-report.md`（未改任何代码、未动版本号、无 git 操作）。
+
+## 核心结论
+
+**卡死不是偶发，是「这次启动正好要跑自动备份」就卡。** `main.dart:25` 用 `unawaited(...)` 包了备份，但 Dart 的 `unawaited` / `Future(() async {...})` **不会换线程**——`auto_backup.dart:322` 的整个 `AutoBackup().run()` 依然跑在 Flutter 的 UI isolate 上。
+
+三个排名：
+
+1. **`backup.dart:34-54` 的 zip 打包在主线程同步跑**（`ZipFileEncoder` + 纯 Dart deflate，逐张压缩整个图片目录），几百张照片可连续占用主线程几十秒到几分钟 → 首页画完就不动，点一下就 ANR 被 vivo 杀掉。项目里别的重活（`images.dart:28`、`cutout.dart`）都用了 `compute`，唯独备份没用。
+2. **`MainActivity.kt:136` 原生 `saveBackup` 在 Android UI 线程 `copyTo` 整个 .wrdx**（MethodChannel 回调默认就在平台主线程）。就算修好第 1 条，这个几百 MB 的拷贝照样 ANR。
+3. 次要：`main.dart:214` 的 `IndexedStack` 一次性建 5 个 Tab，首帧约等于 `allClothes()`×5 + outfits 全表×6 + calendar 全表×5，`_wearStats()` 的循环还全在 UI isolate；DB 没开 WAL，前后台两个连接有锁冲突风险。
+
+三个现象全部对上：
+- **偶发**：`shouldRunOnLaunch` 要求 ≥24h 才跑，指纹相同直接跳过，所以平时启动飞快。
+- **连试几次都卡**：`auto_backup.dart:229-236` 失败时刻意不更新 `lastCheck` → 下次启动继续重试。
+- **过一阵又好**：要么某次终于跑完，要么凌晨 03:00 的 WorkManager 在后台 isolate 跑完了（那里没有界面可卡），写入 hash 后前台就永久跳过。
+- **覆盖安装也卡**：图片和 prefs 都还在，条件不变。
+
+报告里另外给了逐条修复方案（未实施）、`adb logcat` 关键字、以及最快验证法：**关掉「我的→备份→自动备份」开关后冷启动 10 次**，不再卡就 100% 锁定这条链路。
+exit=0

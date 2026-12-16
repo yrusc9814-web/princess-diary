@@ -47,17 +47,11 @@ Map<String, Object> tables({String name = '白T', int count = 1}) => {
       'outfits': <Object>[],
     };
 
-List<ImageStamp> images({int extra = 0, int mtime = 1000}) => [
-      const ImageStamp('orig_1.jpg', 100, 1000),
-      const ImageStamp('thumb_1.png', 20, 1000),
-      for (var i = 0; i < extra; i++) ImageStamp('orig_${i + 2}.jpg', 50, mtime + i),
-    ];
-
 AutoBackup build({
   required AutoBackupStore store,
   required BackupTarget target,
   Map<String, Object> Function()? data,
-  List<ImageStamp> Function()? imgs,
+  int Function()? version,
   bool failWrite = false,
   DateTime? now,
 }) {
@@ -66,7 +60,7 @@ AutoBackup build({
     store: store,
     target: target,
     readTables: () async => (data ?? tables)(),
-    readImages: () async => (imgs ?? images)(),
+    readVersion: version ?? () => 1,
     writeArchive: (out, t) async {
       if (failWrite) throw const FileSystemException('没有空间');
       out.writeAsStringSync('fake archive ${t.length}');
@@ -91,47 +85,8 @@ void main() {
     });
   });
 
-  group('数据指纹', () {
-    test('数据不变，两次指纹相同（exportedAt 变化不影响）', () {
-      final a = AutoBackup.fingerprint(tables(), images());
-      final b = AutoBackup.fingerprint(tables(), images());
-      expect(a, b);
-      expect(a.length, 64);
-    });
-
-    test('图片顺序不影响指纹', () {
-      final a = AutoBackup.fingerprint(tables(), images());
-      final b = AutoBackup.fingerprint(tables(), images().reversed.toList());
-      expect(a, b);
-    });
-
-    test('改一条数据后指纹不同', () {
-      final a = AutoBackup.fingerprint(tables(), images());
-      final b = AutoBackup.fingerprint(tables(name: '黑T'), images());
-      expect(a, isNot(b));
-      final c = AutoBackup.fingerprint(tables(count: 2), images());
-      expect(a, isNot(c));
-    });
-
-    test('增删一张图后指纹不同', () {
-      final base = AutoBackup.fingerprint(tables(), images());
-      final more = AutoBackup.fingerprint(tables(), images(extra: 1));
-      expect(base, isNot(more));
-      final fewer = AutoBackup.fingerprint(tables(), const [ImageStamp('orig_1.jpg', 100, 1000)]);
-      expect(base, isNot(fewer));
-    });
-
-    test('图片大小或修改时间变化后指纹不同', () {
-      final base = AutoBackup.fingerprint(tables(), images());
-      final bigger = AutoBackup.fingerprint(tables(), const [ImageStamp('orig_1.jpg', 101, 1000), ImageStamp('thumb_1.png', 20, 1000)]);
-      expect(base, isNot(bigger));
-      final touched = AutoBackup.fingerprint(tables(), const [ImageStamp('orig_1.jpg', 100, 1001), ImageStamp('thumb_1.png', 20, 1000)]);
-      expect(base, isNot(touched));
-    });
-  });
-
   group('备份流程', () {
-    test('首次备份：写一个新文件并记下指纹', () async {
+    test('首次备份：写一个新文件并记下版本号', () async {
       final store = MemoryAutoBackupStore();
       final target = FakeTarget(['gongzhuriji_2026-11-15_0300.wrdx']);
       final r = await build(store: store, target: target).run();
@@ -140,81 +95,62 @@ void main() {
       expect(r.fileName, 'gongzhuriji_2026-11-16_0300.wrdx');
       expect(target.files, ['gongzhuriji_2026-11-16_0300.wrdx']);
       expect(target.deletes, 1); // 旧的那份被删
-      expect(store.hash, isNotEmpty);
+      expect(store.version, 1);
       expect(store.file, r.fileName);
       expect(store.backupAt, DateTime(2026, 11, 16, 3, 0).millisecondsSinceEpoch);
       expect(store.lastCheck, store.backupAt);
     });
 
-    test('数据不变：跳过不写文件，只更新检查时间', () async {
-      final store = MemoryAutoBackupStore();
+    test('版本号相同且有备份文件：跳过不写文件，只更新检查时间', () async {
+      final store = MemoryAutoBackupStore(version: 5, file: 'gongzhuriji_2026-11-16_0300.wrdx');
       final target = FakeTarget();
-      final first = await build(store: store, target: target).run();
-      expect(first.skipped, isFalse);
-      store.lastCheck = 0;
-
-      final second = await build(store: store, target: target, now: DateTime(2026, 11, 17, 3, 0)).run();
-      expect(second.skipped, isTrue);
-      expect(second.ok, isTrue);
-      expect(target.puts, 1); // 没有第二次写入
-      expect(target.files, ['gongzhuriji_2026-11-16_0300.wrdx']);
+      final r = await build(store: store, target: target, version: () => 5, now: DateTime(2026, 11, 17, 3, 0)).run();
+      expect(r.skipped, isTrue);
+      expect(r.ok, isTrue);
+      expect(target.puts, 0);
+      expect(target.files, isEmpty);
       expect(store.lastCheck, DateTime(2026, 11, 17, 3, 0).millisecondsSinceEpoch);
-      expect(store.backupAt, DateTime(2026, 11, 16, 3, 0).millisecondsSinceEpoch); // 备份时间不变
-      expect(store.hash, isNotEmpty);
+      expect(store.backupAt, 0);
+      expect(store.version, 5);
     });
 
-    test('数据有变化：写新文件、删旧文件、更新指纹', () async {
-      final store = MemoryAutoBackupStore();
-      final target = FakeTarget();
-      await build(store: store, target: target).run();
-      final oldHash = store.hash;
-
-      final data = tables(name: '黑T');
+    test('版本号不同：写新文件、删旧文件、更新版本号', () async {
+      final store = MemoryAutoBackupStore(version: 1, file: 'gongzhuriji_2026-11-16_0300.wrdx');
+      final target = FakeTarget(['gongzhuriji_2026-11-16_0300.wrdx']);
       final r = await build(
         store: store,
         target: target,
-        data: () => data,
+        version: () => 2,
         now: DateTime(2026, 11, 17, 3, 0),
       ).run();
       expect(r.skipped, isFalse);
       expect(r.ok, isTrue);
       expect(target.files, ['gongzhuriji_2026-11-17_0300.wrdx']);
-      expect(target.puts, 2);
-      expect(store.hash, isNot(oldHash));
+      expect(target.puts, 1);
+      expect(store.version, 2);
       expect(store.file, 'gongzhuriji_2026-11-17_0300.wrdx');
     });
 
-    test('加一张图片算数据有变化', () async {
-      final store = MemoryAutoBackupStore();
-      final target = FakeTarget();
-      var imgs = images();
-      await build(store: store, target: target, imgs: () => imgs).run();
-      imgs = images(extra: 1);
-      final r = await build(store: store, target: target, imgs: () => imgs, now: DateTime(2026, 11, 17, 3, 0)).run();
-      expect(r.skipped, isFalse);
-      expect(target.puts, 2);
-    });
-
-    test('写文件失败：旧文件保留、指纹不变、报错', () async {
-      final store = MemoryAutoBackupStore();
+    test('写文件失败：旧文件保留、版本不变、报错', () async {
+      final store = MemoryAutoBackupStore(version: 3, file: 'gongzhuriji_2026-11-15_0300.wrdx');
       final target = FakeTarget(['gongzhuriji_2026-11-15_0300.wrdx']);
-      final r = await build(store: store, target: target, failWrite: true).run();
+      final r = await build(store: store, target: target, version: () => 4, failWrite: true).run();
       expect(r.ok, isFalse);
       expect(r.error, isNotNull);
       expect(target.files, ['gongzhuriji_2026-11-15_0300.wrdx']);
       expect(target.deletes, 0);
-      expect(store.hash, ''); // 指纹没更新
+      expect(store.version, 3); // 版本没更新
       expect(store.backupAt, 0);
       expect(store.error, isNotEmpty);
     });
 
-    test('拷贝进公共目录失败：同样保留旧文件、不更新指纹', () async {
-      final store = MemoryAutoBackupStore(hash: 'old', backupAt: 1, file: 'gongzhuriji_2026-11-15_0300.wrdx');
+    test('拷贝进公共目录失败：同样保留旧文件、不更新版本', () async {
+      final store = MemoryAutoBackupStore(version: 2, backupAt: 1, file: 'gongzhuriji_2026-11-15_0300.wrdx');
       final target = FakeTarget(['gongzhuriji_2026-11-15_0300.wrdx'])..failPut = true;
-      final r = await build(store: store, target: target, data: () => tables(name: '黑T')).run();
+      final r = await build(store: store, target: target, version: () => 3, data: () => tables(name: '黑T')).run();
       expect(r.ok, isFalse);
       expect(target.files, ['gongzhuriji_2026-11-15_0300.wrdx']);
-      expect(store.hash, 'old');
+      expect(store.version, 2);
       expect(store.backupAt, 1);
     });
 

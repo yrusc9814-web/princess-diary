@@ -5,10 +5,16 @@ import 'package:sqflite/sqflite.dart';
 import 'migrate.dart';
 import 'models.dart';
 import 'taxonomy.dart';
+import '../services/settings.dart';
 
 /// 全局数据版本号：任何写操作后 +1，页面监听它刷新。
 final ValueNotifier<int> dataVersion = ValueNotifier(0);
-void bump() => dataVersion.value++;
+void bump() {
+  dataVersion.value++;
+  if (Settings.isReady) {
+    Settings.dataVersion = Settings.dataVersion + 1;
+  }
+}
 
 const schemaV2 = [
   '''CREATE TABLE custom_cats(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, parent_id INTEGER, description TEXT, sort_order INTEGER DEFAULT 0)''',
@@ -44,7 +50,10 @@ class AppDb {
 
   Future<void> open() async {
     final dir = await getDatabasesPath();
-    db = await openDatabase(p.join(dir, 'wardrobe.db'), version: 2, onCreate: (d, v) async {
+    db = await openDatabase(p.join(dir, 'wardrobe.db'), version: 2, onConfigure: (d) async {
+      await d.rawQuery('PRAGMA journal_mode=WAL');
+      await d.rawQuery('PRAGMA busy_timeout=5000');
+    }, onCreate: (d, v) async {
       for (final s in schemaV2) {
         await d.execute(s);
       }
@@ -135,17 +144,51 @@ class AppDb {
 
   // ================= 衣物 =================
   Future<Map<int, ({int n, String? last})>> _wearStats() async {
+    // 一次 SQL 聚合：单品直接记录走 clothes_id，穿搭记录展开 outfits.clothes_ids（JSON 数组）。
+    // 同一记录里重复的单品只算一次（与原 Dart 实现的 ids.toSet() 一致）。
+    final rows = await db.rawQuery('''
+      WITH wear AS (
+        SELECT c.id AS rid, c.date AS date, c.clothes_id AS cid
+        FROM calendar c WHERE c.clothes_id IS NOT NULL
+        UNION ALL
+        SELECT c.id AS rid, c.date AS date, je.value AS cid
+        FROM calendar c JOIN outfits o ON o.id = c.outfit_id,
+          json_each(CASE WHEN json_valid(o.clothes_ids) THEN o.clothes_ids ELSE '[]' END) je
+        WHERE c.clothes_id IS NULL AND c.outfit_id IS NOT NULL
+      )
+      SELECT cid, COUNT(*) AS n, MAX(date) AS last
+      FROM (SELECT DISTINCT rid, cid, date FROM wear)
+      WHERE cid IS NOT NULL
+      GROUP BY cid
+    ''');
     final res = <int, ({int n, String? last})>{};
-    final outfitsById = {for (final o in await outfits()) o.id!: o};
-    for (final r in (await db.query('calendar')).map(CalRecord.fromMap)) {
-      final ids = r.clothesId != null ? [r.clothesId!] : (outfitsById[r.outfitId]?.clothesIds ?? const <int>[]);
-      for (final id in ids.toSet()) {
-        final cur = res[id];
-        final last = cur?.last == null || r.date.compareTo(cur!.last!) > 0 ? r.date : cur.last;
-        res[id] = (n: (cur?.n ?? 0) + 1, last: last);
-      }
+    for (final r in rows) {
+      final id = r['cid'];
+      if (id is! int) continue;
+      res[id] = (n: (r['n'] as num?)?.toInt() ?? 0, last: r['last'] as String?);
     }
     return res;
+  }
+
+  Future<({int n, String? last})?> _wearStatOf(int id) async {
+    final rows = await db.rawQuery('''
+      WITH wear AS (
+        SELECT c.id AS rid, c.date AS date, c.clothes_id AS cid
+        FROM calendar c WHERE c.clothes_id = ?
+        UNION ALL
+        SELECT c.id AS rid, c.date AS date, je.value AS cid
+        FROM calendar c JOIN outfits o ON o.id = c.outfit_id,
+          json_each(CASE WHEN json_valid(o.clothes_ids) THEN o.clothes_ids ELSE '[]' END) je
+        WHERE c.clothes_id IS NULL AND c.outfit_id IS NOT NULL AND je.value = ?
+      )
+      SELECT COUNT(*) AS n, MAX(date) AS last
+      FROM (SELECT DISTINCT rid, cid, date FROM wear)
+    ''', [id, id]);
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    final n = (r['n'] as num?)?.toInt() ?? 0;
+    if (n == 0) return null;
+    return (n: n, last: r['last'] as String?);
   }
 
   /// 全部衣物（含丢弃），带穿着统计
@@ -164,7 +207,7 @@ class AppDb {
     final r = await db.query('clothes', where: 'id=?', whereArgs: [id]);
     if (r.isEmpty) return null;
     final c = Clothes.fromMap(r.first);
-    final s = (await _wearStats())[id];
+    final s = await _wearStatOf(id);
     c.calWear = s?.n ?? 0;
     c.lastWear = s?.last;
     return c;

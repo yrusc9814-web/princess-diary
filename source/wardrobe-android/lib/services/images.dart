@@ -6,6 +6,8 @@ import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../data/db.dart';
+
 /// 图片文件都放在应用私有目录 images/ 下，数据库只存相对路径，便于备份迁移。
 class ImageStore {
   ImageStore._();
@@ -53,7 +55,10 @@ class ImageStore {
   static Future<void> delete(String? rel) async {
     if (rel == null) return;
     final f = file(rel);
-    if (await f.exists()) await f.delete();
+    if (await f.exists()) {
+      await f.delete();
+      bump();
+    }
   }
 }
 

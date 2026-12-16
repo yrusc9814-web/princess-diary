@@ -31,9 +31,12 @@ class Backup {
   }
 
   /// 把导出表 JSON + ImageStore 里的全部图片写成一个 .wrdx。[out] 若已存在会先删掉。
+  /// [out] 也可以指向 `/proc/self/fd/<fd>`（直接写进 SAF 文档，不经临时文件）。
   static Future<void> writeArchive(File out, Map<String, Object> tables) async {
-    if (await out.exists()) await out.delete();
-    final json = File(p.join(out.parent.path, 'data_${DateTime.now().microsecondsSinceEpoch}.json'));
+    final viaFd = out.path.startsWith('/proc/self/fd/');
+    if (!viaFd && await out.exists()) await out.delete();
+    final jsonDir = viaFd ? Directory.systemTemp : out.parent;
+    final json = File(p.join(jsonDir.path, 'data_${DateTime.now().microsecondsSinceEpoch}.json'));
     await json.writeAsString(jsonEncode(tables));
     final enc = ZipFileEncoder();
     try {
@@ -42,7 +45,7 @@ class Backup {
       final dir = Directory(ImageStore.root);
       if (await dir.exists()) {
         await for (final f in dir.list()) {
-          if (f is File) await enc.addFile(f, 'images/${p.basename(f.path)}');
+          if (f is File) await enc.addFile(f, 'images/${p.basename(f.path)}', ZipFileEncoder.STORE);
         }
       }
       await enc.close();

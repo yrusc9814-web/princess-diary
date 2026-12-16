@@ -1,7 +1,7 @@
 name: my_wardrobe
 description: 自用电子衣橱（本地存储 + 端侧抠图 + 天气穿搭推荐）
 publish_to: 'none'
-version: 2.1.4+7
+version: 2.1.5+8
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -28,6 +28,8 @@ dependencies:
   url_launcher: ^6.3.3
   workmanager: ^0.10.10
   crypto: ^3.0.8
+  backup_native:
+    path: packages/backup_native
 
 dev_dependencies:
   flutter_test:

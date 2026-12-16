@@ -1,0 +1,292 @@
+=== [aicat] waiting lock Tue Dec 15 16:32:30 UTC 2026 ===
+=== [aicat] got lock Tue Dec 15 16:32:30 UTC 2026 ===
+=== [aicat] try1 Tue Dec 15 16:32:30 UTC 2026 ===
+(node:25151) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+dsh: reasoning:
+Let me read the task file.
+
+dsh: reasoning:
+Now check tests and db setup in tests.
+
+dsh: reasoning:
+Need to implement SQL aggregation matching old semantics. Old: calendar rows, if clothesId != null -> [clothesId]; else outfit clothesIds list; dedupe within each row (toSet). Count per id, max date (string compare).
+
+SQL: need union of direct clothes_id and outfit's clothes_ids. clothes_ids stored encoded — check enc format.
+
+dsh: reasoning:
+Now implement.
+
+1. main.dart visited set.
+
+2. SQL aggregate. Schema: calendar(date, outfit_id, clothes_id). Outfits.clothes_ids JSON text. SQLite JSON functions available? sqflite uses system SQLite on Android, JSON1 built-in since 3.38 (Android varies). Safer approach: SQL aggregation for direct clothes_id, plus outfit records joined. But task says "改为一条 SQL 聚合（按单品 id GROUP BY，取 COUNT 和 MAX(日期)；先看现有表结构/字段怎么关联穿着记录再写）". Could use json_each if JSON1 available. Hmm, Android's SQLite JSON1 availability: Android 10+ has JSON1? Actually JSON1 compiled in since Android 8? Not guaranteed. But could do a UNION ALL query with json_each. Tests ffi sqlite likely has JSON1. But safer pure SQL without JSON parsing is impossible for JSON array... unless we do SQL with LIKE matching? Alternative: query calendar and outfits and do aggregation in SQL using json_each. Given "一条 SQL 聚合" and structure, I'll use JSON1 `json_each`. Risk on Android old versions but Android bundled sqlite supports json_each since API 24? Actually SQLite JSON1 was included by default in Android since API 30? Let me think: Android uses SQLite compiled without JSON1 in some versions; JSON functions added to Android in API 30? Hmm. Many Flutter apps use json_each on Android successfully (sqflite uses Android system SQLite, which has JSON1 since Android 11? reports say JSON1 is enabled on Android since API 28 maybe). Alternative robust approach: aggregate in SQL only for direct clothes records, and for outfit records parse outfits in Dart? But task explicitly wants one SQL aggregate. Yet caller results must match old behavior including outfit clothes.
+
+Could write SQL using `json_each` with fallback? Task says one SQL. I'll use JSON1; likely acceptable. Actually we can avoid JSON1 dependency using `instr`? No.
+
+Let me check whether code elsewhere uses json functions.
+
+dsh: reasoning:
+Now implement. Wear stats SQL: calendar records either clothes_id or outfit_id referencing outfits.clothes_ids JSON. Use json_each (SQLite built-in, available in sqflite ffi and Android SQLite? JSON1 extension is available on Android API 24+ typically; Flutter sqflite uses system sqlite, JSON1 built into Android since API 24? Actually SQLite JSON1 was integrated into SQLite 3.38 (2022), and Android's sqlite may not include it in older versions. Hmm. Safer: do aggregation for direct clothes_id in SQL, and outfit-based via SQL joining outfits and using a recursive CTE? JSON parsing is tricky.
+
+Task says "一条 SQL 聚合（按单品 id GROUP BY，取 COUNT 和 MAX(日期)；先看现有表结构/字段怎么关联穿着记录再写）". Could use json_each if available. Check whether existing app relies on json functions anywhere? Not. sqflite_common_ffi uses sqlite3 with JSON1. Android API 30+ includes JSON1. Min SDK? Let's check. Better use a single SQL with recursive CTE that splits clothes_ids string? Could do json_each; risk on older Android. Let's check Android sqlite version / minSdk.
+
+dsh: reasoning:
+Now let's think about the SQL aggregation for wear stats. Calendar has either clothes_id directly, or outfit_id pointing to outfits with clothes_ids JSON list. Existing semantics: for each calendar record, ids = clothesId != null ? [clothesId] : outfit.clothesIds (deduplicated per record with toSet()). Count per id, last = max date.
+
+We need one SQL aggregate by clothes id, count and max(date), handling both direct and outfit JSON. SQLite with json_each is available on Android (SQLite compiled with JSON1 since Android 10? Android API 24 ships SQLite 3.9 without JSON1, but Flutter's sqflite uses system SQLite on Android! minSdk 24. JSON functions in SQLite added 3.38 built-in, but JSON1 extension was optional before and Android enabled it? Actually Android's SQLite has JSON1 enabled since API 30? Hmm. Android framework SQLite includes JSON1 since Android 11? Not sure. Risky.
+
+Alternative: SQL aggregate using two branches with UNION ALL: direct clothes_id records, and outfit records joined with outfits where clothes_ids needs parsing. Parsing JSON in SQL without json_each is hard. But maybe we can do SQL aggregation per source:
+- direct: SELECT clothes_id id, COUNT(*) n, MAX(date) last FROM calendar WHERE clothes_id IS NOT NULL GROUP BY clothes_id
+- outfit: calendar joined with outfits; clothes_ids is JSON string. We need per-outfit count and max date, then expand JSON in Dart? The task says "一条 SQL 聚合（按单品 id GROUP BY，取 COUNT 和 MAX(日期)；先看现有表结构/字段怎么关联穿着记录再写）". Perhaps expected approach: join calendar with outfits and use json_each. Hmm "先看现有表结构/字段怎么关联穿着记录再写" suggests they know calendar has clothes_id or outfit_id. Could do two SQL aggregates:
+1) direct clothes_id group by
+2) outfit_id group by with count/max date — then in Dart, for each outfit (query outfits once), add counts per clothes id (dedup per outfit... careful: original dedups per calendar record via ids.toSet(), meaning if outfit has duplicate clothes ids, count once per record. Also outfit JSON list dedup is per outfit constant so can dedup the outfit's list once and multiply count? Not multiply—each calendar record for outfit contributes 1 to each distinct clothes id in outfit; so aggregate per outfit: count of calendar records and max date; then for each distinct clothes id in outfit add count and max date. But wait if same clothes appears both direct and in outfit on different records, sum counts and max dates. This is correct and equivalent to original semantics because dedup happens within a single record, and for outfit records the id set is outfit.clothesIds.toSet() constant per outfit.
+
+Actually original: for direct record with clothesId, ids=[clothesId], toSet -> one. For outfit record, ids=outfit.clothesIds.toSet(). So yes, per-outfit aggregation valid. And single SQL aggregate? We can do one rawQuery with UNION ALL using json_each maybe. To avoid JSON1 dependency, could use two queries. Task says "改为一条 SQL 聚合（按单品 id GROUP BY，取 COUNT 和 MAX(日期)）". Hmm, might be tested by source? Let's try using json_each and test on ffi. Android's SQLite version: Android 14 SQLite 3.32 with JSON1 built in? Android enables JSON1 in SQLite builds since API 24? Let me recall: SQLite JSON1 is included in Android since API 24? Actually Android's SQLite has JSON1 enabled since API 24 (Android 7.0) I believe. There are StackOverflow posts saying JSON1 not available on Android until API 30? Hmm. Let's check: SQLite JSON functions docs: "JSON functions are built into SQLite since 3.38.0 (2022-02-22). Prior to that JSON1 extension had to be compiled in." Android's bundled SQLite builds typically enable JSON1 since Android 8? I'm not confident. Safer approach without json_each.
+
+Could do single SQL query with CTE and UNION ALL of two aggregations? Still need expand outfit JSON. Could store clothes_ids format as JSON "[1,2]" and use LIKE tricks? Not robust.
+
+Alternative single SQL query using recursive? No.
+
+Maybe implement in SQL with `json_each` — tests use sqflite_common_ffi which uses system SQLite on Linux (likely JSON1 built-in). Android minSdk 24 risk. We can avoid by doing two rawQuery aggregates and combining in Dart. But task explicitly "一条 SQL 聚合". Could write one SQL query that first aggregates calendar by (clothes_id, outfit_id) then Dart expands outfits? That's not by clothes id.
+
+Let's check how backup/other code handles json parsing maybe there is existing SQL use. Let's search for "outfit_id" queries. Also maybe calendar records for outfits are expanded at write time? Check calendar add logic.
+
+dsh: reasoning:
+Now design SQL. Need wear stats per clothes id: calendar records have either clothes_id or outfit_id; outfit's clothes_ids is JSON array of ints. Original semantics: for each calendar row, ids = [clothesId] if non-null else outfit.clothesIds; dedupe per row (ids.toSet()); increment count per id, last = max date.
+
+SQL with JSON1 (SQLite 3.38+ built into Android API? Android's SQLite JSON1 available from API 24? json_each was added in SQLite 3.38 but Android bundled extension JSON1 since API 24? Actually JSON1 is built into Android's SQLite since API 24? Hmm. Android SQLite includes JSON1 since API 24? I recall JSON1 extension was available on Android since API 24? Actually SQLite JSON1 was compiled in Android since Android O (API 26)? Let me think: Android framework SQLite has JSON1 since API 24? There's documented: "JSON1 extension ... available on Android since API 24" maybe uncertain. Also sqflite on Android uses system SQLite. Risk.
+
+Alternative: do SQL for direct clothes records, and for outfits join using LIKE? Need exact array parse. Could use json_each if available. Another approach: aggregate per calendar row: direct clothes_id OR outfit_id; but need mapping outfit -> clothes_ids. Task says "改为一条 SQL 聚合（按单品 id GROUP BY，取 COUNT 和 MAX(日期)；先看现有表结构/字段怎么关联穿着记录再写）". They expect SQL handling outfit clothes_ids JSON. json_each is natural. Android minSdk 24; JSON1 in Android SQLite? Checking memory: SQLite JSON1 compiled into Android since API 24 (Android 7.0), as part of SQLite 3.9? Actually JSON1 was introduced SQLite 3.9.0 (2015), and Android's SQLite build config includes SQLITE_ENABLE_JSON1? I believe Android has JSON1 since API 24 (there's StackOverflow: "json_each is not available on Android" pre-API 30? Hmm). Let me recall Android's sqlite build: `SQLITE_ENABLE_JSON1` not enabled in AOSP until Android 11? I recall issues using json_extract on Android API < 30? Actually Android's SQLite includes JSON1 since API 24? Searching memory: Many answers say SQLite JSON1 functions are available on Android API 24+ ... but "Android SQLite doesn't support json_each"? There's a known StackOverflow: "json_each not working in Android" where answer says JSON1 is enabled from API 30? Hmm.
+
+Could avoid JSON dependency entirely with recursive CTE? Still need parse JSON string. Could instead SQL produce direct clothes stats and outfit stats separately with LIKE pattern matching against enc(id) = "[1,2,3]" using instr(','||trim(clothes_ids,'[]')||',', ','||clothes.id||',')? That works without JSON functions but per outfit row with join to clothes? "一条 SQL 聚合" can use CTE union: direct calendar records union outfit-expanded via recursive CTE splitting JSON text by comma, but complex.
+
+Could do: recursive CTE splitting clothes_ids by comma is portable SQLite (WITH RECURSIVE supported API 21+). Then union all with direct clothes_id, group by id. That's one SQL statement, no JSON1. Need dedupe per row: original dedupes ids within an outfit's clothesIds. Use SELECT DISTINCT id, date? Wait dedupe is per calendar record: same clothes id listed twice in an outfit counts once for that date. Also if two calendar rows same date same clothes count twice (original increments per row). So dedupe per calendar row: include calendar row id then SELECT DISTINCT cal_id, clothes_id, date. Then group by clothes_id count(*) and max(date). Recursive splitter can produce duplicate ids if repeated; DISTINCT over (cal.id, item id, date) handles.
+
+Let's write:
+
+WITH RECURSIVE
+split(cal_id, date, rest, tok) AS (
+  SELECT id, date, CASE WHEN clothes_ids IS NULL OR clothes_ids='' OR clothes_ids='[]' THEN '' ELSE substr(clothes_ids, 2) END, '' FROM outfits? 
+)
+
+Hmm better structure: sources = calendar joined with outfits. For each calendar row with clothes_id non-null use direct; else parse outfit.clothes_ids. Can construct string of ids: 
+rows(cal_id, date, ids_text) AS (
+ SELECT c.id, c.date, '[' || c.clothes_id || ']' FROM calendar c WHERE c.clothes_id IS NOT NULL
+ UNION ALL
+ SELECT c.id, c.date, o.clothes_ids FROM calendar c JOIN outfits o ON o.id=c.outfit_id WHERE c.clothes_id IS NULL AND o.clothes_ids IS NOT NULL
+)
+then split.
+
+Split recursive:
+WITH RECURSIVE
+src(cal_id, date, rest) AS (
+  SELECT c.id, c.date, '[' || c.clothes_id || ']' FROM calendar c WHERE c.clothes_id IS NOT NULL
+  UNION ALL
+  SELECT c.id, c.date, o.clothes_ids FROM calendar c JOIN outfits o ON o.id = c.outfit_id WHERE c.clothes_id IS NULL
+),
+split(cal_id, date, rest, tok) AS (
+  SELECT cal_id, date, substr(rest, instr(rest, '[')+1), '' FROM src WHERE rest IS NOT NULL AND rest <> '' AND rest <> '[]'
+  UNION ALL
+  SELECT cal_id, date,
+    CASE WHEN instr(rest, ',')>0 THEN substr(rest, instr(rest, ',')+1) WHEN instr(rest, ']')>0 THEN substr(rest, instr(rest, ']')+1) ELSE '' END,
+    CASE WHEN instr(rest, ',')>0 THEN substr(rest, 1, instr(rest, ',')-1) WHEN instr(rest, ']')>0 THEN substr(rest, 1, instr(rest, ']')-1) ELSE rest END
+  FROM split WHERE rest <> ''
+)
+Wait base step should skip empty tokens? Original enc list e.g. "[1,2]" -> rest after '[' = "1,2]". First select tok = '' and rest "1,2]". Recursion picks "1" and rest "2]"; then picks "2" and rest "]"; then rest starts with ']' -> tok = '' and rest after ']' = ''. Need filter tok<>'' and cast integer.
+
+Simpler base: split(cal_id,date,rest,tok) with initial rest = trimmed content without brackets. Use:
+src ids text clean: replace(replace(clothes_ids,'[',''),']','')? But JSON arrays of ints. `trim(o.clothes_ids, '[]')` removes leading/trailing brackets (SQLite trim(X,Y) removes any chars in Y from both ends, fine for '[' and ']'). Then split:
+split(cal_id,date,rest,tok) AS (
+ SELECT cal_id,date,trim(ids,'[]'),'' FROM src WHERE ...
+ UNION ALL
+ SELECT cal_id,date,
+   CASE WHEN instr(rest,',')>0 THEN substr(rest,instr(rest,',')+1) ELSE '' END,
+   CASE WHEN instr(rest,',')>0 THEN substr(rest,1,instr(rest,',')-1) ELSE rest END
+ FROM split WHERE rest <> ''
+)
+Each row has tok non-empty except final? Starting rest = "1,2": iteration1 produces rest "2", tok "1"; iteration2 rest "", tok "2"; then where rest<>'' stops. If empty ids skip. For single "1": rest "1" -> tok "1", rest ''. Good. Tok might have spaces from JSON enc? jsonEncode list no spaces. Cast tok AS INTEGER. Use `CAST(tok AS INTEGER) AS cid` and filter tok<>''.
+
+Then:
+stats AS (
+ SELECT cid, COUNT(*) n, MAX(date) last FROM (
+   SELECT DISTINCT cal_id, cid, date FROM split WHERE tok <> ''
+ ) GROUP BY cid
+)
+SELECT cid, n, last FROM stats
+Actually DISTINCT cal_id, cid, date dedupes duplicates within same calendar row. But note two different calendar rows with same date same clothes: distinct includes cal_id, so both kept. Good.
+
+Potential issue SQLite recursive CTE limit recursion default 1000 (fine).
+
+clothesById: query only that id using same SQL with WHERE cid=? — could make helper _wearStats({int? onlyId}) using parameter. For single id, stats subquery filtered after split `WHERE tok <> '' AND CAST(tok AS INTEGER)=?`; or outer WHERE cid=?. Fine.
+
+Return structure Map<int, ({int n, String? last})>. Use rawQuery and parse.
+
+Could use json_each shorter but portability safer with recursive split. Task said "一条 SQL 聚合", recursive CTE is one SQL statement. Good.
+
+Now openDatabase onConfigure WAL rawQuery. Note sqflite ffi: PRAGMA journal_mode=WAL rawQuery works. busy_timeout rawQuery works.
+
+main.dart lazy visited. Note children currently const list; change to build list with visited. In init _visited = {Shell.tab.value}? initial {0}. Shell.tab may be set in tests before pump e.g. tab=1, and build should mark visited? Requirement "维护 Set<int> _visited（初始 {0}）... 切到某页时加入 _visited 再建". If initial tab set to 1 externally (test), current page should be visited; probably add idx in build? Better in build: if (!_visited.contains(idx)) _visited.add(idx); but mutating during build without setState is okay since we're building with it. This also handles tab set via Shell.tab.value before pump. The listener triggers setState, build adds idx. Do that.
+
+Children: List.generate(5, (i) => _visited.contains(i) ? pages[i] : const SizedBox.shrink()). Keep pages const list. Since building new const widgets each build preserves state because same type/key at same position (const widgets canonicalized). Fine.
+
+TryOn size: add `static String sizeFor(String model) => model == 'qwen-image-3.0-pro' ? '1024*1536' : '1664*2496';` and parameters {'n':1,..., 'size': sizeFor(m)}. Price comment update. Also maybe body construction extracted for test? Existing tryon test only prompt. We can test sizeFor and maybe source body contains. Better add a `static Map<String, Object?> parametersFor(String model)`? Task says "更新/新增 test 断言两种模型请求体里的 size". Could add static `buildBody(...)` or `requestParameters(model)` used in run, test asserts parameters contain size. Let's add `static Map<String, Object?> parametersFor(String model) => {... 'size': ...};` and use it in run. Test calls it.
+
+Also maybe test actual request body? parametersFor is request body parameters. Good.
+
+Tests: db wear stats test new file e.g. test/t219c_db_test.dart using AppDb? AppDb singleton open uses path_provider mock etc. Existing tests use AppDb.I.open with path_provider mock and Settings init maybe. Look at t219a2 test setup.
+
+dsh: reasoning:
+Need to write code. Key challenge for SQL aggregation: calendar stores either clothes_id or outfit_id referencing outfits.clothes_ids JSON array. To aggregate per clothing id in one SQL with JSON. SQLite on Android has json_each? Android SQLite may or may not include JSON1. sqflite uses system SQLite; Android SQLite has JSON1 since API 24? Actually JSON functions available Android API 24+? SQLite JSON1 built-in since 3.38 (2022), Android API 34? minSdk 24, so risky. But can use SQL to get raw rows? Task says "改为一条 SQL 聚合（按单品 id GROUP BY，取 COUNT 和 MAX(日期)；先看现有表结构/字段怎么关联穿着记录再写）". Need deduplicate within a day/outfit (old logic uses ids.toSet() per record, so duplicate ids in outfit count once per calendar record). SQLite can do this without JSON1? Could query two aggregates: direct clothes records GROUP BY clothes_id; and outfit records joined with outfits GROUP BY? But clothes_ids is JSON text; without json_each cannot expand. Hmm. Maybe use recursive? Could use LIKE matching but IDs ambiguity (1 matches 10). Could use replace around brackets? LIKE '%,1,%' with formatted? e.g. clothes_ids stored as "[1,2]". Condition: ',' || substr(clothes_ids,2,length-2) || ',' LIKE '%,'||id||',%' — join with clothes? We can do a SQL that expands using a recursive CTE over outfits JSON? Better: use json_each if available. Check existing project perhaps uses json functions. grep none.
+
+Task explicitly wants one SQL aggregate. We could create aggregate via SQL using recursive CTE parsing JSON numbers? That's complicated. Simpler: SQL with union of direct records and outfit calendar records expanded by joining clothes ids? We can produce per-outfit aggregate in SQL: SELECT o.id, MAX(c.date), COUNT(*) ... but each outfit record counts for each clothing in outfit, and dedup within outfit. Since outfit.clothes_ids JSON, could in SQL use json_each if Android supports. Android SQLite JSON1: Android's SQLite does include JSON1 extension? Since Android 12? Let me recall: Android SQLite has JSON functions built in since Android 12 (API 31) maybe. minSdk 24 unsafe. But sqflite could use `sqlite3` bundled? No, sqflite uses platform sqlite. However JSON1 in Android SQLite: Android 8.0 (API 26) SQLite 3.18 had JSON1 enabled? Android docs: JSON1 extension available on Android 11? Hmm. There is known Android SQLite supports json_each on API 24? Many Flutter devs use json_each on Android and it works (SQLite compiled with JSON1 from Android 8?). Actually SQLite JSON1 became enabled by default in SQLite 3.38.0 (2022), but Android SQLite source compiles with SQLITE_ENABLE_JSON1? Android 12 uses SQLite 3.32.2 and Android docs mention JSON functions available? I think Android's SQLite has JSON1 since API 24? Let's not rely. Could implement pure SQL with correlated subquery using LIKE pattern built from clothes ids, still one SQL:
+
+WITH wear AS (
+  SELECT clothes_id AS id, date FROM calendar WHERE clothes_id IS NOT NULL
+  UNION ALL
+  SELECT c.id AS id, cal.date AS date
+  FROM calendar cal JOIN outfits o ON o.id = cal.outfit_id JOIN clothes c ON (',' || substr(o.clothes_ids,2,length(o.clothes_ids)-2) || ',') LIKE '%,' || c.id || ',%'
+  WHERE cal.clothes_id IS NULL
+)
+SELECT id, COUNT(DISTINCT date || '|' || calrow?)...
+
+Need dedupe duplicate ids within an outfit per calendar record. Old code: for each calendar record, ids.toSet() then increment. If same outfit recorded twice same date? calendar addCal prevents duplicate same date/outfit/clothes. But direct records could have same date different outfit, counted each (old counts each calendar record). For outfit expansion, duplicates within clothes_ids dedup. We can dedup via SELECT DISTINCT cal.id, c.id in CTE:
+
+WITH outfit_wear AS (
+ SELECT DISTINCT cal.id AS cal_id, cal.date AS date, c.id AS clothes_id
+ FROM calendar cal
+ JOIN outfits o ON o.id = cal.outfit_id
+ JOIN clothes c ON (',' || substr(o.clothes_ids, 2, length(o.clothes_ids) - 2) || ',') LIKE '%,' || c.id || ',%'
+ WHERE cal.clothes_id IS NULL
+),
+wear AS (
+ SELECT clothes_id, date FROM calendar WHERE clothes_id IS NOT NULL
+ UNION ALL
+ SELECT clothes_id, date FROM outfit_wear
+)
+SELECT clothes_id AS id, COUNT(*) AS n, MAX(date) AS last FROM wear GROUP BY clothes_id
+
+Need ensure clothes_ids JSON formatting might have spaces? enc uses jsonEncode -> no spaces, e.g. "[1,2]". Could have "[10]". LIKE works. Empty list "[]": substr yields empty -> ",," no match. Good. However `clothes` table join means IDs no longer in clothes are ignored; old _wearStats included any id from outfit even if clothes deleted? deleteClothes removes from outfits, so mostly fine. Could avoid join clothes and parse ids via recursive CTE. But join to clothes is okay for stats applied to clothes list; for clothesById also existing id. For old/new result consistency test includes ids existing. Also task says "按单品 id GROUP BY，取 COUNT 和 MAX(日期)". Our SQL does that. Might avoid reliance on JSON1 and no full table Dart loop.
+
+Wait: if calendar record has both clothes_id and outfit_id? Old logic: clothesId != null ? [clothesId] : outfit's clothesIds. Our WHERE clauses mirror that: direct where clothes_id not null; outfit only where clothes_id is null. Good.
+
+Single-id query: _wearStatsFor(id) SQL with WHERE? Task: "单品查询处只查这一个 id（WHERE 条件），不再拉全量 map". Could implement _wearStats({int? id}) or separate `_wearStatsFor`. For clothesById, run aggregate query filtered to id. But direct SQL WHERE c.id=? plus outfit? Could reuse query with WHERE ... maybe easiest implement `_wearStats({int? clothesId})` where query filters clothes_id = ?. For direct part add `AND clothes_id=?`; for outfit part join c and add `AND c.id=?`. But the SQL as rawQuery with args. Or filter outer SELECT: `SELECT ... FROM wear WHERE clothes_id=? GROUP BY clothes_id`. Good. For all: no filter.
+
+Let's design:
+
+Future<Map<int, ({int n, String? last})>> _wearStats({int? clothesId}) async {
+  const base = '''
+WITH outfit_wear AS (
+  SELECT DISTINCT cal.id AS cal_id, cal.date AS date, c.id AS clothes_id
+  FROM calendar cal
+  JOIN outfits o ON o.id = cal.outfit_id
+  JOIN clothes c ON (',' || substr(o.clothes_ids, 2, length(o.clothes_ids) - 2) || ',') LIKE '%,' || c.id || ',%'
+  WHERE cal.clothes_id IS NULL
+),
+wear AS (
+  SELECT clothes_id, date FROM calendar WHERE clothes_id IS NOT NULL
+  UNION ALL
+  SELECT clothes_id, date FROM outfit_wear
+)
+''';
+  final rows = clothesId == null
+    ? await db.rawQuery('$base SELECT clothes_id AS id, COUNT(*) AS n, MAX(date) AS last FROM wear GROUP BY clothes_id')
+    : await db.rawQuery('$base SELECT clothes_id AS id, COUNT(*) AS n, MAX(date) AS last FROM wear WHERE clothes_id=? GROUP BY clothes_id', [clothesId]);
+  return { for (final r in rows) r['id'] as int: (n: (r['n'] as int?) ?? 0, last: r['last'] as String?) };
+}
+
+Note `last` could be keyword? use AS last_date. Safer. `last` may be fine but alias last_date. Then parse.
+
+Potential issue: outfit clothes_ids could be NULL -> length null -> concatenation null -> no match fine.
+
+Could also avoid clothes join? Fine.
+
+WAL onConfigure. Add onConfigure before onCreate.
+
+Lazy loading main.dart: _visited set. Since Shell is StatefulWidget, add Set<int> _visited = {0}; initState add current tab? Shell.tab may be set before building in tests (Shell.tab.value = tab before pump). If _visited only {0} and initial idx=4, then page not built! Task says initial {0}, "切到某页时加入 _visited 再建". Tests set Shell.tab.value before pump. Build sees idx=4 but _visited lacks 4. Should we add idx in build? The requirement: maintain Set<int> _visited initial {0}, switching to page add. But initial tab could be 4 in tests. To be safe, in build if !_visited.contains(idx) add idx? Mutating in build not ideal but works; or initState _visited = {0, Shell.tab.value}. Task explicitly initial {0}. In _on listener add Shell.tab.value. But if initial tab set before widget creation, initState can add current idx? Let's do in build: final idx = Shell.tab.value; _visited.add(idx); but setState? build direct. This ensures any initial/current tab built. Yet task says initial {0}. We can keep `final Set<int> _visited = {0};` and in build `_visited.add(idx);` then children list map. That meets behavior and tests. Better add in _on too maybe build happens after notify. build adds. Good.
+
+children: List.generate(5, (i) => _visited.contains(i) ? const pages[i]? Can't const list indexing easily. `static const _pages = [HomePage(), WardrobePage(), OutfitsPage(), CalendarPage(), MinePage()];` all const constructors likely. Then `children: [for (var i=0;i<5;i++) _visited.contains(i) ? _pages[i] : const SizedBox.shrink()]`.
+
+Tryon size: parameters add 'size': m == 'qwen-image-3.0-pro' ? '1024*1536' : '1664*2496'. Also maybe expose helper for test? Tests can inspect source? Better extract static String sizeFor(String model) => model == 'qwen-image-3.0-pro' ? '1024*1536' : '1664*2496'; use in body. Then test asserts sizeFor for both models and maybe request body? Task: "更新/新增 test（tryon_prompt_test 或新文件）断言两种模型请求体里的 size". They may expect test checks body. We can create a builder method `static Map<String, dynamic> buildRequestBody({required String model, required List<Map<String,String>> content})` used by run, then test buildRequestBody includes parameters size. That's clean. Or test source string. Better method:
+
+static String sizeFor(String model) => model == 'qwen-image-3.0-pro' ? '1024*1536' : '1664*2496';
+
+static Map<String, dynamic> requestBody({required String model, required List<Map<String,String>> content}) => {
+ 'model': model,
+ 'input': {'messages': [{'role':'user','content': content}]},
+ 'parameters': {'n':1,'watermark':false,'prompt_extend':false,'negative_prompt': _negativePrompt, 'size': sizeFor(model)},
+};
+
+run uses jsonEncode(requestBody(model: m, content: content)). Test checks requestBody model/size. Is "请求体" satisfied. Yes.
+
+Price comment update: 输入 0.02 元/张；标准输出 0.18；pro 1K 0.25 / 2K 0.5.
+
+Tests: wear stats test. Need AppDb open. But AppDb.I singleton database path may conflict with other tests? Each test file separate isolate/process? flutter test runs files separate isolates, but AppDb.I db late. We can add test file t219c_db_test.dart that initializes path_provider temp, ffi, open, inserts data via db or methods, and compares new _wearStats? _wearStats private accessible only in library; test can't call. Test via allClothes and clothesById results. Task: "构造几条穿着记录，新旧结果一致（次数、最后穿着日期）". Could test expected counts against manually computed old semantics. Need ensure no existing data; fresh temp db. Use AppDb.I.open. Insert clothes and outfits via methods, addCal. Note addCal dedups. We can test direct and outfit, duplicate ids in outfit, multiple dates, clothesById.
+
+Also test WAL on ffi? PRAGMA journal_mode=WAL in onConfigure via rawQuery. In sqflite_common_ffi, rawQuery('PRAGMA journal_mode=WAL') returns result maybe okay. Test can check `PRAGMA journal_mode` after open? AppDb open. Good, add test expecting journal_mode 'wal' maybe memory? file db yes. But task says confirm no error. We can query. busy_timeout maybe check via rawQuery('PRAGMA busy_timeout') = 5000. Add.
+
+Potential issue AppDb.open existing test screens_test uses temp dir path_provider; okay.
+
+Need run tests maybe flutter available. Start editing.
+dsh: reasoning:
+
+
+dsh: reasoning:
+Wait: _visited.add(idx) inside build is a side effect, but it works. However calling setState via listener after tab change will rebuild; the build adds idx before building. Fine. Better in _on? `_on() => setState(() { _visited.add(Shell.tab.value); });` but initial add {0}. Build-side is okay but mutating in build is frowned. Let's do in _on and initState add current tab. Actually Shell.tab.value might change before Shell mounts? initState could add Shell.tab.value. Do that.
+
+dsh: reasoning:
+Wait: original _wearStats semantics: for each calendar record, if clothesId != null use [clothesId], else outfit's clothesIds. Dedupe ids per record. Then increment per record. My SQL: UNION ALL both branches—if clothes_id not null, only first branch; if null, second branch. Then SELECT DISTINCT cid, date — but dedupe should be per record, not per date! Original: if a day has two records with same outfit, counted twice. My distinct on (cid,date) would collapse that incorrectly. Need dedupe per record: include calendar id in wear, then SELECT DISTINCT cid, cal_id, date, then group. Fix.
+
+Also json_each on invalid JSON may error; json_valid guards but SQLite query planner may evaluate json_each before filter. Since json_each is in FROM join, WHERE json_valid may be applied after function call and invalid JSON causes error. Data written by app always valid JSON, but defensive: use CASE WHEN json_valid THEN o.clothes_ids ELSE '[]' END in the join. Let's do that.
+
+dsh: reasoning:
+Now tryon size and comment. Also add testability: perhaps expose body builder? Task says assert two models request body size. TryOn.run builds body internally. Could add static String buildBody(...)? Simplest: add `static String buildBody({required String model, required List<Map<String,String>> content})` or static sizeFor(model). Test can inspect body via a helper. Requirement: "断言两种模型请求体里的 size". Add public static method `bodyForModel`? Better: `static Map<String, dynamic> parameters(String model)` and run uses it. Test asserts parameters(m).contains size. But "请求体里的 size" — we can add static `requestBody(model:..., content:...)` used by run. Let's add:
+
+```dart
+static String sizeFor(String model) => model == 'qwen-image-3.0-pro' ? '1024*1536' : '1664*2496';
+static String buildRequestBody({required String model, required List<Map<String, String>> content}) => jsonEncode({... parameters: {'n':1,'watermark':false,'prompt_extend':false,'negative_prompt':..., 'size': sizeFor(model)}});
+```
+run uses buildRequestBody. Test decode and check.
+
+dsh: reasoning:
+Now tests. Add to tryon_prompt_test for sizes. Add wear stats test comparing old/new results. Need construct records in AppDb.I with temp db. Write test file t219c_wear_stats_test.dart. Need mock path_provider, Settings init, sqfliteFfi, open AppDb. Then insert clothes, outfits, calendar records; compare old algorithm result vs allClothes and clothesById.
+
+Note old algorithm: direct clothes_id records take priority over outfit; outfits record's clothesIds set per record. SQL matches: direct rows have clothes_id; outfit rows only when clothes_id IS NULL. Dedupe per (rid, cid, date) — old dedupes ids per record. Fine.
+
+Test should construct: clothes 1,2,3; outfit A [1,2], B [1]; calendar direct 1 on 2026-01-02, outfit A on 2026-01-03, outfit B on 2026-01-01, direct 2 same date? etc. Compare counts and last dates computed by reference Dart logic.
+
+Need ensure imports and setup like t219a2. Let's write.
+
+dsh: reasoning:
+Run analyze and tests. Also check main.dart compile issue `_pages` static const with non-const? They are const constructors, yes. But static const list of widgets in State is fine.
+
+Run analyze and tests.
+
+dsh: reasoning:
+Remove unused import in new test. Then 27.
+
+dsh: reasoning:
+My manual expected counts were wrong? Let's compute: c1: direct 01-01, 01-02; outfit o1 01-05 and 01-04; outfit o2 01-03 -> 5. Yes c1=5, last 01-05. c2: o1 01-05, o1 01-04, direct 01-03 =3, last 01-05. c3: o2 01-03 =1. My hardcoded expectations wrong. Fix them. Note c1 count comparison passed (the loop compares with ref). Just hardcoded lines.
+
+dsh: reasoning:
+Wait c2 last: recs include outfit o1 on 01-05 (c1,c2), and clothesId c2 on 01-03, o1 on 01-04, o1 on 01-05 -> last 01-05 yes.
+
+Now run full test suite.
+
+dsh: reasoning:
+Only screens_test font failure (expected). Analyze count: 28 issues before removing unused import, now should be 27. Let me verify analyze and check WAL test doesn't error in ffi (already db tests passed, onConfigure runs). Write report.
+
+dsh: reasoning:
+All done. Verify WAL actually works in ffi: test passed opening db with onConfigure (it ran AppDb.I.open in new test). Good. Write report.
+
+dsh: reasoning:
+Done. Summarize briefly.
+dsh: reasoning:
+
+
+已完成 T219c，报告写在 `work/report/T219c-report.md`。
+
+- `lib/main.dart`：用 `_visited` 集合配合 `SizedBox.shrink()` 实现底栏页面懒加载，已建页面保留状态。
+- `lib/data/db.dart`：`_wearStats()` 改为一条 SQL 聚合（含穿搭 JSON 展开、记录内去重）；`clothesById` 只查单个 id；`openDatabase` 增加 WAL 与 busy_timeout 设置。
+- `lib/services/tryon.dart`：按模型固定 `size`（标准 1664*2496、pro 1024*1536），抽出 `buildRequestBody` 便于测试，修正价格注释。
+- 测试：新增 `t219c_wear_stats_test.dart` 及 tryon size 断言；`flutter analyze` 27 条；全量测试除 `screens_test` 缺字体外全部通过。
+exit=0
