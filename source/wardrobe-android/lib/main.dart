@@ -59,7 +59,7 @@ class WardrobeApp extends StatelessWidget {
       error: const Color(0xFFE53950),
     );
     return MaterialApp(
-      title: '公主日记',
+      title: '陈饱饱衣橱',
       navigatorKey: navKey,
       debugShowCheckedModeBanner: false,
       theme: ThemeData(

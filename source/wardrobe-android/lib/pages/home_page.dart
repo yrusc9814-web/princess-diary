@@ -98,7 +98,7 @@ class _HomePageState extends State<HomePage> with DataReload {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 14, 16, 16),
               child: Row(children: [
-                const Text('公主日记', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: kInk)),
+                const Text('陈饱饱衣橱', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: kInk)),
                 const Spacer(),
                 const _WeatherPill(),
               ]),

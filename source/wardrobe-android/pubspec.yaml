@@ -1,7 +1,7 @@
 name: my_wardrobe
 description: 自用电子衣橱（本地存储 + 端侧抠图 + 天气穿搭推荐）
 publish_to: 'none'
-version: 2.1.5+8
+version: 2.1.6+9
 
 environment:
   sdk: '>=3.4.0 <4.0.0'

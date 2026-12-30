@@ -7,9 +7,10 @@
 ## 1. 项目是什么
 - 用 **Flutter** 重写安卓 App「z衣橱 1.2.10」（原包名 com.ai.wardrobe，AI 衣橱管理）。原 APK 是 Flutter AOT + 混淆，**无法还原源码**，所以是照功能和界面重写。
 - 现名「**公主日记**」，**纯本地自用**，无后端、无登录。
-- 当前已交付版本：**2.1.5（versionCode 8）**，`apk/公主日记_2.1.5_arm64.apk`（下一版 2.1.6+9）
-  - 大小 226,863,201 bytes，SHA-256 `53a1c7acf74fdfbc26fdc1416ffddbefdeb0192072686ae7380adcead02941c3`
-- **下一个版本必须用 2.1.6+9**（versionCode 只能递增）。
+- 当前已交付版本：**2.1.6（versionCode 9）**，`apk/陈饱饱衣橱_2.1.6_arm64.apk`（下一版 2.1.7+10）
+  - 大小 226,433,309 bytes，SHA-256 `63ae9a3b27f2526f4eee370009f3fe9b81f1efb744d4a4e54aaa255212076a25`
+- **下一个版本必须用 2.1.7+10**（versionCode 只能递增；同时改 `lib/app_version.dart` 的 kAppVersion）。
+- 2.1.6 起 App 显示名为「陈饱饱衣橱」（仓库名和备份文件夹「公主日记备份」不变）。
 
 ## 2. 关键身份（千万别改）
 - 包名：`com.mywardrobe.my_wardrobe`
@@ -45,7 +46,8 @@
 | 2.1.3 | 6 | 淘宝新版商品页扫描修复（web_import_page.dart）；「我的」页改名+公主头像 |
 | 2.1.4 | 7 | AI 试衣改百炼 qwen-image-3.0/pro；穿搭照点开预览；拼图旋转后拖动修复；单品裁剪双指缩放；拼图照片「裁剪」；每天凌晨 3 点自动备份（Documents/公主日记备份，只留最新一份）；备份文件改名 gongzhuriji_日期.wrdx。沙盒构建 |
 | 2.1.5 | 8 | 修启动卡死/闪退：备份只在后台 WorkManager 跑、数据版本号判变化、图片不压缩、备份通道改本地插件 backup_native（修后台备份 MissingPluginException）、可选备份文件夹(SAF)+从文件夹恢复；首页懒加载、穿着统计一条 SQL、SQLite WAL；试衣固定分辨率（标准 1664*2496 / 高清 1024*1536）。沙盒构建，待真机验证 |
-| **2.1.6** | **9** | **下一个，待做** |
+| 2.1.6 | 9 | 改名「陈饱饱衣橱」（桌面名、首页/我的标题、设置）；换兔子图标（work/icon2，底色 #F8C6D2）；设置页版本号改读 kAppVersion。备份文件夹名保留。沙盒构建 |
+| **2.1.7** | **10** | **下一个，待做** |
 
 详细进度日志：`source/wardrobe-android/docs/REWRITE_PROGRESS.md`。
 
@@ -85,5 +87,5 @@
 - `notes/`：原 APK 分析（apk-analysis.md、rea-analysis.md）、后端接口路径、原版全部中文文案、界面规格 ui-screenshots.md、最终方案 final-plan.md。
 - `work/`：主题预览、图标脚本、扫描测试报告、批量导入改前备份。
 - `history/聊天记录.md`：全部对话原文（按日期）；`history/daily_logs/`：每日工作摘要；`history/PROJECT_BRIEF.md`：原 Agent 的项目备忘。
-- `apk/`：最新 2.1.5 安装包。
+- `apk/`：最新 2.1.6 安装包。
 - `original/uploads/`：用户上传的全部原始素材——原版 z衣橱 1.2.10 APK、用户最初的重写源码 zip、原版界面截图和录屏（mp4）、粉色主题样图（ChatGPT 图像 *.webp 是正式 5 张；“甜美/粉色…”7 张是用户说发错的那批）、图标图。

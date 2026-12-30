@@ -5,6 +5,7 @@ import '../services/settings.dart';
 import '../services/tryon.dart';
 import '../widgets/common.dart';
 import 'backup_page.dart';
+import '../app_version.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -34,7 +35,7 @@ class _SettingsPageState extends State<SettingsPage> {
             trailing: const Icon(Icons.chevron_right),
             onTap: _tryOnKey,
           ),
-          const ListTile(leading: Icon(Icons.info_outline), title: Text('当前版本'), subtitle: Text('公主日记', style: TextStyle(fontSize: 12, color: kGrayText)), trailing: Text('2.1.3', style: TextStyle(color: kGrayText))),
+          const ListTile(leading: Icon(Icons.info_outline), title: Text('当前版本'), subtitle: Text('陈饱饱衣橱', style: TextStyle(fontSize: 12, color: kGrayText)), trailing: Text(kAppVersion, style: TextStyle(color: kGrayText))),
         ]),
         const Padding(
           padding: EdgeInsets.fromLTRB(24, 4, 24, 24),

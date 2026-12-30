@@ -10,7 +10,7 @@
         android:maxSdkVersion="28"/>
 
     <application
-        android:label="公主日记"
+        android:label="陈饱饱衣橱"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round">

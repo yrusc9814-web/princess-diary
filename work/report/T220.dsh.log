@@ -1,0 +1,8 @@
+=== [aicat] waiting lock Wed Dec 30 08:31:06 UTC 2026 ===
+=== [aicat] got lock Wed Dec 30 08:31:06 UTC 2026 ===
+=== [aicat] try1 Wed Dec 30 08:31:06 UTC 2026 ===
+(node:10484) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+dsh: AUTH: aicat API error (401): 401 status code (no body)
+exit=1

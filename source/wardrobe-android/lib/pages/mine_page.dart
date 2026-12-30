@@ -71,7 +71,7 @@ class _MinePageState extends State<MinePage> with DataReload {
               ]),
               const SizedBox(width: 14),
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('公主日记', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: kInk)),
+                const Text('陈饱饱衣橱', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: kInk)),
                 const SizedBox(height: 4),
                 Text('$clothes 件衣物 · $outfits 套搭配', style: const TextStyle(color: Color(0xFF7A6E73), fontSize: 13.5)),
               ]),
